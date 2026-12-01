@@ -1,1 +1,17 @@
-{"dependencies":{},"exceptionLogging":"STACKDRIVER","oauthScopes":["https://www.googleapis.com/auth/spreadsheets","https://www.googleapis.com/auth/userinfo.email","https://www.googleapis.com/auth/script.container.ui","openid"],"runtimeVersion":"V8","timeZone":"Asia/Karachi","webapp":{"access":"MYSELF","executeAs":"USER_ACCESSING"}}
+{
+  "dependencies": {},
+  "exceptionLogging": "STACKDRIVER",
+  "oauthScopes": [
+    "https://www.googleapis.com/auth/spreadsheets",
+    "https://www.googleapis.com/auth/userinfo.email",
+    "https://www.googleapis.com/auth/script.container.ui",
+    "openid",
+    "https://www.googleapis.com/auth/drive"
+  ],
+  "runtimeVersion": "V8",
+  "timeZone": "Asia/Karachi",
+  "webapp": {
+    "access": "MYSELF",
+    "executeAs": "USER_ACCESSING"
+  }
+}
