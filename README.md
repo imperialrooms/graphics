@@ -1,4 +1,4 @@
-# Graphics Management System — Production branch (local preparation)
+# Graphics Management System — Production branch
 
 Production structure for the Imperial Rooms Graphics Management System.
 This directory is a **local preparation of the production branch only**:
