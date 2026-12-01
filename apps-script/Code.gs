@@ -14,7 +14,16 @@
  * through google.script.run server functions in Settings.gs / Tasks.gs etc.,
  * never through a second doGet and never through client-supplied email.
  * No spreadsheet ID, email, password or token is hardcoded in this file.
+ *
+ * FIX 1 Dec 2026 (Version 5): include() is defined HERE in Code.gs as well
+ * as in Settings.gs — the ?view=app template failed in Version 4 with
+ * 'include is not defined', meaning the Settings.gs copy in the editor did
+ * not expose it. Defining it here guarantees template evaluation works.
  */
+function include(filename) {
+  return HtmlService.createHtmlOutputFromFile(filename).getContent();
+}
+
 function doGet(e) {
   try {
     const email = Session.getActiveUser().getEmail();
