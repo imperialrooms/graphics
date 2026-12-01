@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Graphics Workspace</title>
+<?!= include('Styles'); ?>
+</head><body>
+<aside>
+  <h2>Graphics</h2>
+  <small>TEAM WORKSPACE</small>
+  <nav id="nav" aria-label="Sections"></nav>
+  <p style="margin-top:24px;font-size:12px;color:#9fb2cb" id="whoLine">Signed in — loading…</p>
+  <p style="font-size:12px;color:#9fb2cb">Pakistan · 09:30–18:30</p>
+  <p style="font-size:12px;color:#9fb2cb"><span class="sync" id="sync"><span class="dot"></span><span id="syncText">Connecting…</span></span></p>
+</aside>
+<main>
+  <header>
+    <div><h1 id="heading">Dashboard</h1><p class="muted">Organise, assign and deliver graphics work.</p></div>
+    <div class="top">
+      <button id="darkToggle" type="button" onclick="toggleDark()">Dark mode</button>
+      <button id="bell" type="button" onclick="go('Notifications')">Alerts</button>
+      <button class="primary" id="newSlot" type="button" onclick="openForm('slot')">+ Request slot</button>
+    </div>
+  </header>
+  <div class="notice" id="banner">Production workspace. Data is stored in Google Sheets and loaded from the server. Do not enter credentials here.</div>
+  <div id="loading" style="display:none"><span class="spinner" aria-hidden="true"></span> Loading…</div>
+  <div id="view"></div>
+</main>
+<dialog id="modal"><h2 id="formTitle"></h2>
+  <form id="form">
+    <label>Task title<input name="title" required maxlength="120"></label>
+    <label>Website<select name="brand"><option>YB</option><option>OXF</option><option>IR</option><option>MB</option><option>RP</option></select></label>
+    <label>Category<select name="category"><option>Sale banners</option><option>Email campaign</option><option>Blog images</option><option>Listing images</option></select></label>
+    <label>Slot date<input name="date" type="date" required></label>
+    <label>Priority<select name="priority"><option>P2</option><option>P1</option><option>P3</option><option>P4</option></select></label>
+    <label>Assigned designer<select name="designer" id="designerSelect"><option value="">Unassigned</option></select></label>
+    <label class="wide">Instructions<textarea name="instructions" required></textarea></label>
+    <div class="wide toolbar"><button type="submit" class="primary">Save</button><button type="button" onclick="document.getElementById('modal').close()">Cancel</button></div>
+  </form>
+</dialog>
+<div id="toast" class="toast" style="display:none" role="status"></div>
+<?!= include('Scripts'); ?>
+</body></html>

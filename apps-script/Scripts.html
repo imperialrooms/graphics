@@ -1,0 +1,180 @@
+<script>
+'use strict';
+/* Scripts.html — production client logic (Task E).
+   No fictional seed data. No localStorage as a database: the only
+   localStorage use is the dark-mode display preference (no tasks, no
+   users, no auth state). All data comes from the server through
+   google.script.run with success and failure handlers. Every save
+   shows a confirmation on success and a failed-save warning on error.
+   Menus are role-based, but that is cosmetic only — every server
+   function re-checks permissions (Auth.gs / Permissions.gs). */
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const brands = ['YB', 'OXF', 'IR', 'MB', 'RP'];
+let profile = null, perms = [], page = 'Dashboard', query = '', statusFilter = 'All',
+  brandFilter = 'All', designerFilter = 'All', taskPage = 1, taskTotal = 0,
+  tasks = [], stats = null, slots = [], notifications = [], myTab = 'Assigned',
+  month = 11, year = 2026, kind = 'slot', editing = null, refreshTimer = null, syncing = false;
+
+const can = p => perms.indexOf(p) !== -1;
+function has(p) { return can(p); }
+
+/* google.script.run wrapper: loading indicator + sync state + failure warning. */
+function call(fn, args, onOk) {
+  setSync(true);
+  $('loading').style.display = '';
+  google.script.run
+    .withSuccessHandler(res => { $('loading').style.display = 'none'; setSync(false, true); onOk(res); })
+    .withFailureHandler(err => {
+      $('loading').style.display = 'none'; setSync(false, false);
+      toast('Save / load failed: ' + (err && err.message ? err.message : err), true);
+    })[fn].apply(null, args || []);
+}
+function setSync(busy, ok) {
+  syncing = busy;
+  const el = $('sync');
+  el.classList.toggle('syncing', !!busy);
+  el.classList.toggle('offline', ok === false);
+  $('syncText').textContent = busy ? 'Syncing…' : ok === false ? 'Sync failed — retrying' : 'Live · synced ' + new Date().toLocaleTimeString('en-GB');
+}
+function toast(msg, isError) {
+  const t = $('toast'); t.textContent = msg; t.className = 'toast' + (isError ? ' error' : '');
+  t.style.display = ''; setTimeout(() => { t.style.display = 'none'; }, 5000);
+}
+function toggleDark() {
+  document.body.classList.toggle('dark');
+  try { localStorage.setItem('graphics-dark', document.body.classList.contains('dark') ? '1' : '0'); } catch (e) {}
+}
+try { if (localStorage.getItem('graphics-dark') === '1') document.body.classList.add('dark'); } catch (e) {}
+
+function loadAll() {
+  call('getAuthenticatedUserProfile', [], p => {
+    profile = p; perms = p.permissions || [];
+    $('whoLine').textContent = 'Signed in as ' + p.name + ' · ' + p.role;
+    $('newSlot').hidden = !can('slot.create');
+    renderNav(); loadStats(); loadTasks(); loadSlots(); loadNotifications();
+  });
+}
+function loadStats() { call('getDashboardStats', [], s => { stats = s; render(); }); }
+function loadTasks() {
+  call('getTasks', [taskPage, 25, { query, status: statusFilter, website: brandFilter, designer: designerFilter }],
+    res => { tasks = res.rows; taskTotal = res.total; render(); });
+}
+function loadSlots() { call('getSlots', [1, 100, {}], res => { slots = res.rows; render(); }); }
+function loadNotifications() { call('getNotifications', [], n => { notifications = n; render(); }); }
+
+function renderNav() {
+  const pages = ['Dashboard', ...(can('slot.view') ? ['Slot Calendar'] : []),
+    ...(can('task.view') ? ['All Tasks', 'My Tasks'] : []),
+    ...(can('slot.approve') ? ['Approvals'] : []),
+    ...(can('report.view') ? ['Reports'] : []), 'Settings'];
+  if (!pages.includes(page) && page !== 'Notifications') page = 'Dashboard';
+  $('nav').innerHTML = pages.map(p => '<button class="' + (p === page ? 'active' : '') + '" onclick="go(\'' + p + '\')">' + p + '</button>').join('');
+  $('heading').textContent = page;
+  const unread = notifications.filter(n => !n.read).length;
+  $('bell').textContent = 'Alerts' + (unread ? ' (' + unread + ')' : '');
+}
+function go(p) { page = p; query = ''; statusFilter = brandFilter = designerFilter = 'All'; taskPage = 1; loadTasks(); render(); }
+function shift(n) { month += n; if (month < 0) { year--; month = 11; } if (month > 11) { year++; month = 0; } render(); }
+function badge(s) { return '<span class="pill ' + esc(s) + '">' + esc(s) + '</span>'; }
+function btn(label, code, cls) { return '<button type="button" class="' + (cls || '') + '" onclick="' + code + '">' + label + '</button>'; }
+
+function table(ts) {
+  return '<div class="scroll"><table><thead><tr>' + ['Task / instructions', 'Website', 'Date', 'Owner', 'Designer', 'Priority', 'Status', 'Actions'].map(h => '<th>' + h + '</th>').join('') + '</tr></thead><tbody>' +
+    ts.map(t => '<tr><td><strong>' + esc(t.id) + ' · ' + esc(t.title) + '</strong><br><small>' + esc(t.instructions) + '</small></td><td>' + esc(t.website) + '</td><td>' + esc(t.date) + '</td><td>' + esc(t.owner) + '</td><td>' + esc(t.designer || 'Unassigned') + '</td><td>' + badge(t.priority) + '</td><td>' + badge(t.status) + '</td><td>' +
+    (t.designer === profile.email && t.status === 'Ready to Start' && can('task.start') ? btn('Start', "doStart('" + t.id + "'," + t.version + ")", 'primary') : '') + ' ' +
+    (t.designer === profile.email && t.status === 'In Progress' && can('task.complete') ? btn('Complete', "doComplete('" + t.id + "'," + t.version + ")", 'primary') : '') + ' ' +
+    (t.designer === profile.email && t.status === 'In Progress' ? btn('Pause', "doPause('" + t.id + "'," + t.version + ")") : '') + ' ' +
+    (t.designer === profile.email && t.status === 'Paused' ? btn('Resume', "doResume('" + t.id + "'," + t.version + ")") : '') + ' ' +
+    (can('task.urgent') && t.designer && ['Ready to Start', 'Queued', 'Paused'].indexOf(t.status) !== -1 ? btn('Urgent', "doUrgent('" + t.id + "'," + t.version + ")") : '') +
+    '</td></tr>').join('') + '</tbody></table>' + (!ts.length ? '<p class="muted" style="padding:12px">No matching tasks.</p>' : '') + '</div>';
+}
+function pager() {
+  const pages = Math.max(1, Math.ceil(taskTotal / 25));
+  return '<div class="pager"><button type="button" ' + (taskPage <= 1 ? 'disabled' : '') + ' onclick="taskPage--;loadTasks()">Previous</button><span>Page ' + taskPage + ' of ' + pages + ' · ' + taskTotal + ' tasks</span><button type="button" ' + (taskPage >= pages ? 'disabled' : '') + ' onclick="taskPage++;loadTasks()">Next</button></div>';
+}
+function doStart(id, v) { call('startTask', [id, v], () => { toast('Task started.'); loadTasks(); loadStats(); }); }
+function doComplete(id, v) { call('completeTask', [id, v], r => { toast('Task completed.' + (r.nextTaskId ? ' Next task: ' + r.nextTaskId : '')); loadTasks(); loadStats(); loadNotifications(); }); }
+function doPause(id, v) { call('pauseTask', [id, v], () => { toast('Task paused.'); loadTasks(); }); }
+function doResume(id, v) { call('resumeTask', [id, v], () => { toast('Task resumed — Ready to Start.'); loadTasks(); }); }
+function doUrgent(id, v) { if (confirm('Mark this task urgent? The designer\'s current task will be paused.')) call('markUrgent', [id, v], () => { toast('Urgent task promoted.'); loadTasks(); }); }
+function approve(id, yes, v) { call('approveSlot', [id, yes, v], r => { toast(yes ? 'Slot approved. Task ' + (r.taskId || '') + ' created.' : 'Slot rejected.'); loadSlots(); loadTasks(); loadStats(); }); }
+
+function openForm(k, id) {
+  kind = k; editing = id || null;
+  if (k === 'slot' && !can('slot.create')) return toast('You do not have permission to request a slot.', true);
+  if (k === 'task' && !can('task.create')) return toast('You do not have permission to create a task.', true);
+  const f = $('form'); f.reset();
+  f.elements.date.value = new Date().toISOString().slice(0, 10);
+  $('formTitle').textContent = (id ? 'Edit ' : 'New ') + (k === 'slot' ? 'slot request' : 'task');
+  $('modal').showModal();
+}
+$('form').onsubmit = e => {
+  e.preventDefault();
+  const d = Object.fromEntries(new FormData(e.target));
+  const payload = { title: d.title, website: d.brand, category: d.category, date: d.date, priority: d.priority, designer: d.designer, instructions: d.instructions };
+  const fn = kind === 'slot' ? 'createSlot' : 'createTask';
+  call(fn, [payload], r => { $('modal').close(); toast((kind === 'slot' ? 'Slot requested: ' : 'Task created: ') + r.id); loadTasks(); loadSlots(); loadStats(); });
+};
+
+function render() {
+  renderNav();
+  let h = '';
+  if (page === 'Dashboard' && stats) {
+    h = '<div class="cards">' + [['Total tasks', stats.totalTasks], ['In progress', stats.inProgress], ['Completed', stats.completed], ['Awaiting approval', stats.awaitingApproval]].map(x => '<div class="card"><small>' + x[0] + '</small><strong>' + x[1] + '</strong></div>').join('') + '</div>' +
+      '<section><h2>Current and upcoming work</h2>' + table(tasks.filter(t => t.status !== 'Completed')) + '</section>';
+  } else if (page === 'Slot Calendar') {
+    const start = new Date(year, month, 1), count = new Date(year, month + 1, 0).getDate();
+    h = '<section><div class="toolbar">' + btn('Previous', 'shift(-1)') + '<h2>' + start.toLocaleString('en', { month: 'long', year: 'numeric' }) + '</h2>' + btn('Next', 'shift(1)') + '</div><div class="scroll"><div class="calendar">' +
+      ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(d => '<strong>' + d + '</strong>').join('') +
+      Array.from({ length: (start.getDay() + 6) % 7 }, () => '<div></div>').join('');
+    for (let d = 1; d <= count; d++) {
+      const date = year + '-' + String(month + 1).padStart(2, '0') + '-' + String(d).padStart(2, '0');
+      h += '<div class="day ' + (new Date(year, month, d).getDay() === 0 ? 'off' : '') + '">' + d +
+        slots.filter(s => s.Date === date && s.Status !== 'Rejected').map(s => '<div class="entry ' + (s.Status === 'Pending' ? 'pending' : '') + '">' + esc(s.Website) + ' · ' + esc(s.Title) + '<br>' + esc(s.Status) + '</div>').join('') + '</div>';
+    }
+    h += '</div></div></section>';
+  } else if (page === 'Approvals') {
+    h = '<section><h2>Slot requests</h2>' + slots.map(s => '<article><strong>' + esc(s.SlotId) + ' · ' + esc(s.Title) + '</strong><p>' + esc(s.Date) + ' · ' + esc(s.Website) + ' · ' + badge(s.Status) + '</p>' + (s.Status === 'Pending' ? btn('Approve', "approve('" + s.SlotId + "',true," + (s.Version || 1) + ")", 'primary') + ' ' + btn('Reject', "approve('" + s.SlotId + "',false," + (s.Version || 1) + ")") : '') + '</article>').join('') + '</section>';
+  } else if (page === 'All Tasks') {
+    h = '<section><div class="toolbar">' + (can('task.create') ? btn('+ New task', "openForm('task')", 'primary') : '') +
+      '<input id="search" placeholder="Search ID or task" value="' + esc(query) + '" onchange="query=this.value;taskPage=1;loadTasks()">' +
+      '<select aria-label="Website" onchange="brandFilter=this.value;taskPage=1;loadTasks()">' + ['All'].concat(brands).map(b => '<option ' + (b === brandFilter ? 'selected' : '') + '>' + b + '</option>').join('') + '</select>' +
+      '<select aria-label="Status" onchange="statusFilter=this.value;taskPage=1;loadTasks()">' + ['All', 'Queued', 'Ready to Start', 'In Progress', 'Paused', 'Completed'].map(s => '<option ' + (s === statusFilter ? 'selected' : '') + '>' + s + '</option>').join('') + '</select></div>' +
+      table(tasks) + pager() + '</section>';
+  } else if (page === 'My Tasks') {
+    h = '<section><div class="toolbar">' + btn('Assigned', "myTab='Assigned';render()", myTab === 'Assigned' ? 'primary' : '') + btn('Requested', "myTab='Requested';render()", myTab === 'Requested' ? 'primary' : '') + '</div>' +
+      table(tasks.filter(t => myTab === 'Assigned' ? t.designer === profile.email : t.owner === profile.email)) + '</section>';
+  } else if (page === 'Reports') {
+    h = '<section><h2>Designer workload</h2><p class="muted">Reports load from the server. Export is available to authorised roles.</p></section>';
+    call('getReports', [], r => { $('view').innerHTML = '<section><h2>Designer workload</h2>' + r.byDesigner.map(u => '<article><strong>' + esc(u.designer) + '</strong> ' + u.completed + ' completed · ' + u.open + ' open · ' + u.elapsedMinutes + ' min tracked</article>').join('') + '</section>'; });
+  } else if (page === 'Notifications') {
+    h = '<section><h2>Notification centre</h2>' + btn('Mark all read', "markRead()") +
+      notifications.map(n => '<article><strong>' + esc(n.text) + (n.read ? '' : ' · New') + '</strong><small>' + esc(n.time) + '</small></article>').join('') + (!notifications.length ? '<p class="muted">No alerts yet.</p>' : '') + '</section>';
+  } else if (page === 'Settings') {
+    h = '<section><h2>Preferences</h2><label class="check"><input type="checkbox" ' + (document.body.classList.contains('dark') ? 'checked' : '') + ' onchange="toggleDark()"> Dark mode</label><p class="muted">Signed in as ' + esc(profile.name) + ' (' + esc(profile.email) + ') · role ' + esc(profile.role) + '. Permissions are managed by an administrator in Users &amp; Permissions.</p></section>';
+    if (can('user.manage')) {
+      h += '<section><h2>Users &amp; Permissions</h2><p class="muted">Loading users from the server…</p><div id="usersBox"></div></section>';
+      call('listUsers', [], users => {
+        $('usersBox').innerHTML = users.map(u => '<article><strong>' + esc(u.name || u.email) + '</strong><br><small>' + esc(u.email) + ' · ' + esc(u.role) + ' · ' + (u.active ? 'Active' : 'Disabled') + '</small> ' +
+          (u.active ? btn('Disable', "setActive('" + esc(u.email) + "',false)") : btn('Enable', "setActive('" + esc(u.email) + "',true)")) + '</article>').join('');
+      });
+    }
+    if (can('audit.view')) {
+      h += '<section><h2>Activity history</h2><div id="auditBox"><p class="muted">Loading…</p></div></section>';
+      call('getAuditLog', [1, 25], a => {
+        $('auditBox').innerHTML = a.rows.map(l => '<article>' + esc(l.action) + ' · ' + esc(l.recordId) + '<br><small>' + esc(l.actor) + ' · ' + esc(l.time) + '</small></article>').join('') || '<p class="muted">No activity yet.</p>';
+      });
+    }
+  }
+  $('view').innerHTML = h;
+}
+function markRead() { call('markNotificationsRead', [], () => { loadNotifications(); toast('All notifications marked read.'); }); }
+function setActive(email, active) {
+  if (!active && !confirm('Disable this account? The user will be rejected on their next request.')) return;
+  call('setUserActive', [email, active], () => { toast(active ? 'Account enabled.' : 'Account disabled.'); render(); });
+}
+/* Automatic background refresh every 60 seconds; skipped while a modal is open. */
+refreshTimer = setInterval(() => { if (!$('modal').open && profile) { loadStats(); loadTasks(); } }, 60000);
+loadAll();
+</script>

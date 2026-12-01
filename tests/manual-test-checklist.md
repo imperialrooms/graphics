@@ -1,0 +1,65 @@
+# Manual test checklist — Graphics Management System (production branch)
+
+Record the actual result (pass / fail, what you saw) for each case. Do not
+mark a case passed from the code alone. Temporary records must be clearly
+labelled `TEST — <date> — delete after verification` and removed afterwards.
+
+## Setup
+
+- [ ] Test project deployed from this branch, `GRAPHICS_SHEET_ID` set to a
+      COPY of the spreadsheet for destructive tests (live sheet only for
+      read-only checks).
+- [ ] Users tab contains: one Super Admin (company-controlled), one Manager,
+      one Task Owner, one Designer — all real, authorised Gmail accounts.
+- [ ] Second Gmail account available for two-session tests: _______________
+
+## Authentication (Task D)
+
+| # | Case | Expected | Actual |
+|---|------|----------|--------|
+| A1 | Authorised administrator login (`?view=app`) | Dashboard loads, profile shows Admin/Super Admin, Users & Permissions visible | |
+| A2 | Authorised normal user login (Designer) | Dashboard loads, only own queues / permitted menus visible | |
+| A3 | Unauthorised account (Gmail not in Users tab) | "Access unavailable" / "Access denied", no data shown | |
+| A4 | Disabled account (Active=false in Users) | Rejected on next request, no data shown | |
+| A5 | Restricted website: user with YB view-only opens an IR task | Task hidden / action rejected | |
+| A6 | Restricted action: Designer tries slot approval | Server rejects, no approval recorded, audit shows no change | |
+| A7 | Direct backend request: call `getTasks` / `createTask` without permission (e.g. from Apps Script editor as an unauthorised user) | Rejected with "Access denied" | |
+| A8 | Client-supplied email: edit the profile request in the browser to another email | Server still uses the signed-in identity; no data for the other user | |
+
+## Task sync (Task E)
+
+| # | Case | Expected | Actual |
+|---|------|----------|--------|
+| E1 | Create a temporary test task in the app | Appears in App_Tasks in Sheets with a unique T- id | |
+| E2 | Edit that task in Google Sheets (authorised account) | App shows the updated record after refresh / background refresh | |
+| E3 | Paginated list: page 2 of All Tasks | Different records, correct total count | |
+| E4 | Search + status/website filter | Only matching records shown | |
+| E5 | Failed save (e.g. submit while offline / with a stale version) | Failed-save warning shown, no partial record in Sheets | |
+| E6 | Remove the temporary test task | No trace in App_Tasks / Daily Task; Recycle_Bin entry only if restored path used | |
+
+## Engine (Task F)
+
+| # | Case | Expected | Actual |
+|---|------|----------|--------|
+| F1 | Manager approves a slot | Exactly one task created, linked by SlotId | |
+| F2 | Designer clicks Start | ActualStart recorded only at that moment | |
+| F3 | Designer completes a task | Status + completion time saved, owner notified, next task becomes Ready to Start, its owner + designer notified | |
+| F4 | Urgent task (authorised) | Current task Paused, urgent task Ready at P1 | |
+| F5 | Urgent task completes | Previously paused task resumes (Ready to Start) in queue order | |
+| F6 | Two users edit the same task at once (two sessions) | Second save rejected: "Record changed by another user. Please reload." | |
+| F7 | Approve the same slot twice | Second approval rejected; no duplicate task | |
+
+## Last Super Admin (Task D)
+
+| # | Case | Expected | Actual |
+|---|------|----------|--------|
+| D1 | Disable the only Super Admin | Refused: "Cannot remove the last Super Admin." | |
+| D2 | Remove / demote the only Super Admin | Refused, same message | |
+| D3 | Add a second Super Admin, then disable the first | Allowed, and audited | |
+
+## After testing
+
+- [ ] All `TEST —` records removed from App_Tasks / App_Slots / Daily Task.
+- [ ] Removal verified in the sheet (search for `TEST —` returns nothing).
+- [ ] Audit log reviewed for the test actions.
+- [ ] Results copied into the Task B/C/D/E/F report.

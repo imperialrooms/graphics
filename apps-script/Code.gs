@@ -2,12 +2,34 @@
  * Live historical-data viewer (read only). Deploy as USER ACCESSING the web app.
  * Set script property GRAPHICS_SHEET_ID in Project Settings; never commit its value.
  * The spreadsheet must have restricted sharing. Users need individual read access.
+ *
+ * PRESERVED CHECKPOINT — Task B, 1 Dec 2026.
+ * The historical viewer below is copied verbatim from main (33 lines) and
+ * must not be edited except for the single ?view=app branch marked below.
+ * It is read-only: no writes, no doPost, no ContentService.
+ * Production entry point: doGet(e) in THIS file is the only doGet in the
+ * project. When ?view=app is present it serves apps-script/Index.html
+ * (after the same identity check, plus requireAuthorisedUser_() in Auth.gs);
+ * otherwise it serves the historical table below. All production data goes
+ * through google.script.run server functions in Settings.gs / Tasks.gs etc.,
+ * never through a second doGet and never through client-supplied email.
+ * No spreadsheet ID, email, password or token is hardcoded in this file.
  */
-function doGet() {
+function doGet(e) {
   try {
     const email = Session.getActiveUser().getEmail();
     const effective = Session.getEffectiveUser().getEmail();
     if (!email || !effective || email.toLowerCase() !== effective.toLowerCase()) throw new Error('Identity unavailable.');
+    // --- Task B branch only: serve the production app shell. ---
+    // Authorisation is enforced server-side in Auth.gs; the client never
+    // decides who is signed in. Historical view below is unchanged.
+    if (e && e.parameter && e.parameter.view === 'app') {
+      requireAuthorisedUser_(); // throws for unknown / disabled / unauthorised accounts
+      return HtmlService.createTemplateFromFile('Index')
+        .evaluate()
+        .setTitle('Graphics Workspace')
+        .addMetaTag('viewport', 'width=device-width, initial-scale=1');
+    }
     const id = PropertiesService.getScriptProperties().getProperty('GRAPHICS_SHEET_ID');
     if (!id) throw new Error('Setup required.');
     const book = SpreadsheetApp.openById(id);

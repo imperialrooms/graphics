@@ -1,0 +1,17 @@
+# Secrets and real data must never be committed.
+.env
+.env.*
+credentials*.json
+*secret*
+*.pem
+*.key
+service-account*.json
+# Exported data (may contain real company records)
+*-export.json
+graphics-demo-export.json
+backup-*.json
+*.bak
+# Local tooling / OS
+node_modules/
+.DS_Store
+Thumbs.db

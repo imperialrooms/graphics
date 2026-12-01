@@ -1,0 +1,323 @@
+/**
+ * Tasks.gs — create / update / start / pause / resume / complete (Task F).
+ *
+ * Rules (confirmed business rules, 1 Dec 2026):
+ * - Actual start time is recorded ONLY when the designer clicks Start.
+ * - Designers mark their own assigned tasks complete; nobody else may
+ *   complete a task for them (except Admin / Manager with task.complete
+ *   on that website — still audited with the real actor).
+ * - Duplicate activation is prevented: a task can only move
+ *   Queued/Paused -> Ready to Start once, and only one task per designer
+ *   may be In Progress at a time. Queue.gs enforces this on selection.
+ * - Every write is locked (LockService) and version-checked: the caller
+ *   passes the version it read; a mismatch throws and the UI must reload.
+ *   Nothing here trusts a client-supplied email or status.
+ *
+ * Statuses: Queued, Ready to Start, In Progress, Paused, Completed,
+ * Skipped. Historical statuses map via Database.gs mapStatus_().
+ * Completion also: saves completion time, updates the sheet, notifies the
+ * task owner, and asks Queue.gs to ready the next eligible task
+ * (see completeTask()).
+ */
+
+var TASK_STATUSES = ['Queued', 'Ready to Start', 'In Progress', 'Paused', 'Completed', 'Skipped'];
+
+function createTask(input) {
+  var user = requirePermission_('task.create', input && input.website);
+  if (!input || !input.title || !input.website) throw new Error('Title and website are required.');
+  if (WEBSITES.indexOf(input.website) === -1) throw new Error('Unknown website.');
+  return withSheetLock_(function () {
+    var book = openBook_();
+    var id = nextId_(book, 'App_Tasks', 'T-');
+    var row = [id, input.title, input.instructions || '', user.email,
+      input.website, input.category || '', input.date || todayPk_(),
+      input.priority || 'P3', input.designer || '', 'Queued', '',
+      '', '', 0, 1, nowPk_(), user.email];
+    appendRow_(book, 'App_Tasks', row);
+    logAudit_('Task created', id, 'website=' + input.website);
+    logActivity_('Task created', id, user.email);
+    return { ok: true, id: id };
+  });
+}
+
+function updateTask(id, patch, expectedVersion) {
+  if (!id) throw new Error('Task id is required.');
+  var user = requireAuthorisedUser_();
+  return withSheetLock_(function () {
+    var book = openBook_();
+    var rec = findAppTask_(book, id);
+    if (!rec) throw new Error('Task not found.');
+    var canAll = hasPermission_(user, 'task.edit.all', rec.website);
+    var canOwn = hasPermission_(user, 'task.edit.own', rec.website) && rec.owner === user.email;
+    if (!canAll && !canOwn) throw new Error('Access denied.');
+    if (['In Progress', 'Completed'].indexOf(rec.status) !== -1) {
+      throw new Error('A task that is In Progress or Completed cannot be edited here.');
+    }
+    checkVersion_(rec, expectedVersion);
+    var sheet = getSheetOrThrow_(book, 'App_Tasks');
+    var updates = { Title: patch.title, Instructions: patch.instructions,
+      Category: patch.category, Date: patch.date };
+    applyUpdates_(sheet, rec._row, updates, appTaskColumns_());
+    bumpVersion_(sheet, rec._row, rec.version);
+    logAudit_('Task updated', id, '');
+    return { ok: true, version: rec.version + 1 };
+  });
+}
+
+function assignDesigner(taskId, designerEmail, expectedVersion) {
+  var user = requirePermission_('task.assign');
+  return withSheetLock_(function () {
+    var book = openBook_();
+    var rec = findAppTask_(book, taskId);
+    if (!rec) throw new Error('Task not found.');
+    if (!hasWebsiteAccess_(user, rec.website, 'task.assign')) throw new Error('Access denied.');
+    var designer = getCallerRecordByEmail_(designerEmail);
+    if (!designer || designer.role !== 'Designer') throw new Error('Assignee must be an active Designer.');
+    checkVersion_(rec, expectedVersion);
+    var sheet = getSheetOrThrow_(book, 'App_Tasks');
+    var oldDesigner = rec.designer;
+    setCell_(sheet, rec._row, 'Designer', designerEmail);
+    if (rec.status === 'Ready to Start') setCell_(sheet, rec._row, 'Status', 'Queued');
+    bumpVersion_(sheet, rec._row, rec.version);
+    logAudit_('Designer assigned', taskId, designerEmail);
+    selectNextTaskForDesigner_(oldDesigner);
+    selectNextTaskForDesigner_(designerEmail);
+    return { ok: true, version: rec.version + 1 };
+  });
+}
+
+function updatePriority(taskId, priority, expectedVersion) {
+  var user = requirePermission_('task.priority');
+  if (['P1', 'P2', 'P3', 'P4'].indexOf(priority) === -1) throw new Error('Unknown priority.');
+  return withSheetLock_(function () {
+    var book = openBook_();
+    var rec = findAppTask_(book, taskId);
+    if (!rec) throw new Error('Task not found.');
+    if (!hasWebsiteAccess_(user, rec.website, 'task.priority')) throw new Error('Access denied.');
+    checkVersion_(rec, expectedVersion);
+    var sheet = getSheetOrThrow_(book, 'App_Tasks');
+    setCell_(sheet, rec._row, 'Priority', priority);
+    bumpVersion_(sheet, rec._row, rec.version);
+    logAudit_('Priority updated', taskId, priority);
+    return { ok: true, version: rec.version + 1 };
+  });
+}
+
+function updateStatus(taskId, status, expectedVersion) {
+  var user = requireAuthorisedUser_();
+  if (TASK_STATUSES.indexOf(status) === -1) throw new Error('Unknown status.');
+  return withSheetLock_(function () {
+    var book = openBook_();
+    var rec = findAppTask_(book, taskId);
+    if (!rec) throw new Error('Task not found.');
+    // Only the assigned designer (or an authorised manager/admin) may
+    // drive the lifecycle; the UI routes Start/Complete through the
+    // dedicated functions below, which record real times.
+    if (status === 'In Progress') return startTask_(book, rec, user, expectedVersion);
+    if (status === 'Completed') return completeTask_(book, rec, user, expectedVersion);
+    if (status === 'Paused') return pauseTask_(book, rec, user, expectedVersion);
+    throw new Error('Use the Start, Pause, Resume or Complete action for this status.');
+  });
+}
+
+function startTask(taskId, expectedVersion) {
+  var user = requireAuthorisedUser_();
+  return withSheetLock_(function () {
+    var book = openBook_();
+    var rec = findAppTask_(book, taskId);
+    if (!rec) throw new Error('Task not found.');
+    return startTask_(book, rec, user, expectedVersion);
+  });
+}
+
+function startTask_(book, rec, user, expectedVersion) {
+  if (rec.status !== 'Ready to Start') throw new Error('Only a task that is Ready to Start can be started.');
+  if (rec.designer !== user.email && !hasPermission_(user, 'task.start', rec.website)) {
+    throw new Error('Access denied.');
+  }
+  if (!hasPermission_(user, 'task.start', rec.website)) throw new Error('Access denied.');
+  checkVersion_(rec, expectedVersion);
+  var sheet = getSheetOrThrow_(book, 'App_Tasks');
+  setCell_(sheet, rec._row, 'Status', 'In Progress');
+  setCell_(sheet, rec._row, 'ActualStart', nowPk_()); // real start time, only on Start
+  bumpVersion_(sheet, rec._row, rec.version);
+  logTime_('start', rec.id, user.email);
+  logAudit_('Task started', rec.id, '');
+  return { ok: true, version: rec.version + 1, startedAt: nowPk_() };
+}
+
+function pauseTask(taskId, expectedVersion) {
+  var user = requireAuthorisedUser_();
+  return withSheetLock_(function () {
+    var book = openBook_();
+    var rec = findAppTask_(book, taskId);
+    if (!rec) throw new Error('Task not found.');
+    return pauseTask_(book, rec, user, expectedVersion);
+  });
+}
+
+function pauseTask_(book, rec, user, expectedVersion) {
+  if (rec.status !== 'In Progress') throw new Error('Only an In Progress task can be paused.');
+  if (rec.designer !== user.email && !hasPermission_(user, 'task.edit.all', rec.website)) {
+    throw new Error('Access denied.');
+  }
+  checkVersion_(rec, expectedVersion);
+  var sheet = getSheetOrThrow_(book, 'App_Tasks');
+  stopElapsed_(sheet, rec);
+  setCell_(sheet, rec._row, 'Status', 'Paused');
+  bumpVersion_(sheet, rec._row, rec.version);
+  logTime_('pause', rec.id, user.email);
+  logAudit_('Task paused', rec.id, '');
+  return { ok: true, version: rec.version + 1 };
+}
+
+function resumeTask(taskId, expectedVersion) {
+  var user = requireAuthorisedUser_();
+  return withSheetLock_(function () {
+    var book = openBook_();
+    var rec = findAppTask_(book, taskId);
+    if (!rec) throw new Error('Task not found.');
+    if (rec.status !== 'Paused') throw new Error('Only a Paused task can be resumed.');
+    if (rec.designer !== user.email && !hasPermission_(user, 'task.edit.all', rec.website)) {
+      throw new Error('Access denied.');
+    }
+    checkVersion_(rec, expectedVersion);
+    var sheet = getSheetOrThrow_(book, 'App_Tasks');
+    setCell_(sheet, rec._row, 'Status', 'Ready to Start');
+    bumpVersion_(sheet, rec._row, rec.version);
+    logAudit_('Task resumed (Ready to Start)', rec.id, '');
+    return { ok: true, version: rec.version + 1 };
+  });
+}
+
+function completeTask(taskId, expectedVersion) {
+  var user = requireAuthorisedUser_();
+  return withSheetLock_(function () {
+    var book = openBook_();
+    var rec = findAppTask_(book, taskId);
+    if (!rec) throw new Error('Task not found.');
+    return completeTask_(book, rec, user, expectedVersion);
+  });
+}
+
+function completeTask_(book, rec, user, expectedVersion) {
+  if (rec.status !== 'In Progress') throw new Error('Only an In Progress task can be completed.');
+  if (rec.designer !== user.email && !hasPermission_(user, 'task.complete', rec.website)) {
+    throw new Error('Access denied.');
+  }
+  if (!hasPermission_(user, 'task.complete', rec.website)) throw new Error('Access denied.');
+  checkVersion_(rec, expectedVersion);
+  var sheet = getSheetOrThrow_(book, 'App_Tasks');
+  stopElapsed_(sheet, rec);
+  var completedAt = nowPk_();
+  setCell_(sheet, rec._row, 'Status', 'Completed');
+  setCell_(sheet, rec._row, 'CompletedAt', completedAt);
+  bumpVersion_(sheet, rec._row, rec.version);
+  logTime_('complete', rec.id, user.email);
+  logAudit_('Task completed', rec.id, 'at ' + completedAt);
+  logActivity_('Task completed', rec.id, user.email);
+  // Notify the task owner, then ready the next eligible task for this
+  // designer (Queue.gs) and notify its owner and designer.
+  notifyUser_(rec.owner, 'Completed: ' + rec.title, rec.id);
+  var next = selectNextTaskForDesigner_(rec.designer);
+  if (next) {
+    notifyUser_(next.owner, 'Next task ready: ' + next.title, next.id);
+    notifyUser_(next.designer, 'Next task ready: ' + next.title, next.id);
+  }
+  return { ok: true, version: rec.version + 1, completedAt: completedAt, nextTaskId: next ? next.id : null };
+}
+
+// ---- helpers (shared with Slots.gs / Queue.gs) ----
+
+function appTaskColumns_() {
+  return ['TaskId', 'Title', 'Instructions', 'Owner', 'Website', 'Category', 'Date',
+    'Priority', 'Designer', 'Status', 'ActualStart', 'CompletedAt', 'SlotId',
+    'ElapsedMinutes', 'Version', 'UpdatedAt', 'UpdatedBy'];
+}
+
+function findAppTask_(book, id) {
+  var rows = readTab_(book, 'App_Tasks');
+  for (var i = 0; i < rows.length; i++) {
+    if (String(rows[i].TaskId || '').trim() === String(id).trim()) return normaliseTask_(rows[i]);
+  }
+  return null;
+}
+
+function normaliseTask_(r) {
+  return {
+    id: r.TaskId, title: r.Title, instructions: r.Instructions, owner: r.Owner,
+    website: r.Website, category: r.Category, date: r.Date, priority: r.Priority,
+    designer: r.Designer, status: r.Status, actualStart: r.ActualStart,
+    completedAt: r.CompletedAt, slotId: r.SlotId,
+    elapsedMinutes: Number(r.ElapsedMinutes || 0),
+    version: Number(r.Version || 1), updatedAt: r.UpdatedAt, updatedBy: r.UpdatedBy,
+    _row: r._row
+  };
+}
+
+function checkVersion_(rec, expectedVersion) {
+  if (expectedVersion !== undefined && expectedVersion !== null &&
+      Number(expectedVersion) !== Number(rec.version)) {
+    throw new Error('Record changed by another user. Please reload.');
+  }
+}
+
+function bumpVersion_(sheet, row, version) {
+  setCell_(sheet, row, 'Version', Number(version || 1) + 1);
+  setCell_(sheet, row, 'UpdatedAt', nowPk_());
+}
+
+function setCell_(sheet, row, heading, value) {
+  var headings = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getDisplayValues()[0];
+  var col = headings.indexOf(heading) + 1;
+  if (col < 1) throw new Error('Column not found: ' + heading);
+  sheet.getRange(row, col).setValue(value);
+}
+
+function applyUpdates_(sheet, row, updates, columns) {
+  Object.keys(updates).forEach(function (key) {
+    if (updates[key] !== undefined) setCell_(sheet, row, key, updates[key]);
+  });
+}
+
+/** Accumulate elapsed working minutes from ActualStart to now, then clear it. */
+function stopElapsed_(sheet, rec) {
+  if (!rec.actualStart) return;
+  var started = new Date(rec.actualStart.replace(' ', 'T') + '+05:00');
+  var minutes = Math.max(0, Math.round((Date.now() - started.getTime()) / 60000));
+  setCell_(sheet, rec._row, 'ElapsedMinutes', rec.elapsedMinutes + minutes);
+  setCell_(sheet, rec._row, 'ActualStart', '');
+}
+
+function nextId_(book, tab, prefix) {
+  var rows = readTab_(book, tab);
+  var max = 0;
+  rows.forEach(function (r) {
+    var id = String(r.TaskId || r.SlotId || '');
+    var n = parseInt(id.replace(/[^0-9]/g, ''), 10);
+    if (!isNaN(n) && n > max) max = n;
+  });
+  return prefix + String(max + 1).padStart(3, '0');
+}
+
+function getCallerRecordByEmail_(email) {
+  var users = readUsersTab_();
+  for (var i = 0; i < users.length; i++) {
+    if (String(users[i].email || '').toLowerCase() === String(email || '').toLowerCase()) return users[i];
+  }
+  return null;
+}
+
+function logTime_(event, taskId, actor) {
+  try {
+    var book = openBook_();
+    appendRow_(book, 'Time_Log', [taskId, event, actor, nowPk_(), '']);
+  } catch (e) { /* Time_Log is created in Task C; log failure must not break the task action. */ }
+}
+
+function logActivity_(action, recordId, actor) {
+  try {
+    var book = openBook_();
+    appendRow_(book, 'Activity_Log', [nowPk_(), actor, action, recordId, '']);
+  } catch (e) { /* Activity_Log is created in Task C. */ }
+}
