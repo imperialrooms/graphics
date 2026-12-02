@@ -409,10 +409,45 @@ function render() {
         $('auditBox').innerHTML = a.rows.map(l => '<article>' + esc(l.action) + ' · ' + esc(l.recordId) + '<br><small>' + esc(l.actor) + ' · ' + esc(l.time) + '</small></article>').join('') || '<p class="muted">No activity yet.</p>';
       });
     }
+    /* Task H (part 2): backups + admin export. Admin only (backup.export).
+       "Back up now" makes a whole-spreadsheet copy in the backup folder
+       (same folder as the live spreadsheet). "Export data (CSV)" returns
+       App_Tasks + App_Slots as CSV text and downloads them in the browser
+       — no data goes through any third party. Scheduled backups run from
+       time-driven triggers, not from here (see docs/DEPLOYMENT.md §7). */
+    if (can('backup.export')) {
+      h += '<section><h2>Backups</h2><p class="muted">Scheduled backups run automatically (daily 19:00, weekly Saturday 19:30, monthly 1st 20:00 PKT) from time-driven triggers under the company account. Copies live in the same Drive folder as the live spreadsheet.</p>' +
+        '<div class="toolbar">' + btn('Back up now', "doBackupNow()", 'primary') + ' ' + btn('Export data (CSV)', "doExportData()") + '</div>' +
+        '<div id="backupBox"><p class="muted">Loading recent backups…</p></div></section>';
+      call('listBackups', [], list => {
+        $('backupBox').innerHTML = (list || []).slice(0, 10).map(b => '<article><strong>' + esc(b.name || '') + '</strong><br><small>' + esc(b.time || '') + ' · ' + esc(b.actor || '') + ' · ' + esc(b.total || '') + ' records · ' + esc(b.note || '') + '</small></article>').join('') || '<p class="muted">No backups yet.</p>';
+      });
+    }
   }
   $('view').innerHTML = h;
 }
 function markRead() { call('markNotificationsRead', [], () => { loadNotifications(); toast('All notifications marked read.'); }); }
+/* Task H (part 2): manual backup + CSV export (admin only, backup.export).
+   The export downloads two CSV files in the browser via a Blob — the
+   CSV text comes from the server, never through a third party. */
+function doBackupNow() { call('createBackup', [], r => { toast('Backup created: ' + r.name + '.'); render(); }); }
+function downloadCsv(filename, text) {
+  try {
+    const blob = new Blob([text], { type: 'text/csv;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    document.body.appendChild(a); a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  } catch (e) { toast('Could not download the file in this browser.', true); }
+}
+function doExportData() {
+  call('exportBackupData', [], r => {
+    downloadCsv('Graphics Automation — App_Tasks ' + r.stamp + '.csv', r.tasksCsv);
+    downloadCsv('Graphics Automation — App_Slots ' + r.stamp + '.csv', r.slotsCsv);
+    toast('Exported ' + r.tasks + ' tasks and ' + r.slots + ' slots as CSV.');
+  });
+}
 function setActive(email, active) {
   if (!active) return askConfirm('Disable this account? The user will be rejected on their next request.', () => call('setUserActive', [email, false], () => { toast('Account disabled.'); render(); }));
   call('setUserActive', [email, true], () => { toast('Account enabled.'); render(); });

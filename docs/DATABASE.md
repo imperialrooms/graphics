@@ -41,8 +41,8 @@ script property — never in this repo.
 | Time_Log | TaskId, Event, Actor, Time, Note | start / pause / complete events. |
 | Holidays | Date, Name | Days with no slot capacity / no queue eligibility. |
 | Recycle_Bin | RecordID, Type, Title, DeletedBy, DeletedAt, OriginalData | Soft-deleted records; restore is admin-only. **Corrected 2 Dec 2026: the doc used to list RecordId and Data — the live tab has RecordID and OriginalData (full record as JSON).** OriginalData holds the complete snapshot (all 23 App_Tasks fields or all 14 App_Slots fields). |
-| Settings | Key, Value, Notes | Application settings. RecycleBinRetentionDays (default 90) controls purge retention. |
-| Backup_Log | Time, Actor, BackupName, FileId, TotalRecords, Note | One row per backup (Backup.gs). |
+| Settings | Key, Value, Notes | Application settings. Retention keys (Task H, part 2): DailyBackupRetentionDays (default 30), WeeklyBackupRetentionWeeks (default 12), MonthlyBackupRetentionMonths (default 12), RecycleBinRetentionDays (default 90), ProtectedFileIds (comma-separated file IDs never auto-deleted — e.g. the Task C backup file). Missing keys fall back to the defaults in code; the rows are created by an admin via saveSetting() or directly in the Sheet. |
+| Backup_Log | Time, Actor, BackupName, FileId, TotalRecords, Note | One row per backup (Backup.gs). Scheduled rows carry the type in Note ('daily \| tasks=… slots=… historical=…'); manual rows (Task C backup, createBackup()) have no type and are never auto-deleted by retention. A failed scheduled backup writes a row with BackupName 'FAILED <type> backup <stamp>' and the error in Note, plus an audit row and a Super Admin notification. |
 
 ## Soft delete and Recycle Bin (Task H, part 1)
 
@@ -61,6 +61,35 @@ script property — never in this repo.
   days. purgeRecycleBin() (admin only) removes only Recycle_Bin
   copies older than the retention; it is not wired to any automatic
   trigger yet.
+
+## Scheduled backups and retention (Task H, part 2)
+
+- Trigger functions in Backup.gs: `runDailyBackup()` (daily),
+  `runWeeklyBackup()` (weekly), `runMonthlyBackup()` (monthly + CSV
+  export of App_Tasks and App_Slots). Each makes a whole-spreadsheet
+  copy with DriveApp.makeCopy() in the same Drive folder as the live
+  spreadsheet, logs to Backup_Log with the type in Note, and runs
+  retention afterwards. They never throw uncaught: a failure writes a
+  FAILED row to Backup_Log, an audit row, and an in-app notification
+  to every active Super Admin.
+- Retention is enforced by `enforceBackupRetention_()` after every
+  successful scheduled backup. Only scheduled copies listed in
+  Backup_Log are candidates; manual rows (Task C backup,
+  createBackup()) are never auto-deleted. The original spreadsheet
+  (GRAPHICS_SHEET_ID) and any ID in the Settings key ProtectedFileIds
+  are never deleted. Expired copies are moved to Drive trash (soft
+  delete — recoverable from trash for 30 days), never permanently
+  erased, and the Backup_Log row is annotated, not removed.
+- Retention defaults (Settings tab, all configurable):
+  DailyBackupRetentionDays 30, WeeklyBackupRetentionWeeks 12,
+  MonthlyBackupRetentionMonths 12, RecycleBinRetentionDays 90.
+- Admin export: `exportBackupData()` (backup.export, Admin/Super Admin
+  only) returns App_Tasks + App_Slots as CSV text (soft-deleted rows
+  excluded); the app downloads them in the browser. No data leaves
+  through any third party.
+- Schedules, backup folder and the recovery procedure are in
+  docs/DEPLOYMENT.md §7. Triggers are created manually in the editor
+  under the company account — no trigger is created by code.
 
 ## Status mapping (original → application)
 

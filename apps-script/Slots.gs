@@ -43,7 +43,7 @@ function approveSlot(slotId, approve, expectedVersion) {
     var status = approve ? 'Approved' : 'Rejected';
     setCell_(sheet, rec._row, 'Status', status);
     bumpVersion_(sheet, rec._row, rec.Version);
-    logAudit_('Slot ' + status.toLowerCase(), slotId, '');
+    logAudit_('Slot ' + status.toLowerCase(), slotId, changeDetail_([['Status', rec.Status, status]]));
     notifyUser_(rec.Owner, status + ': ' + rec.Title, slotId);
     if (!approve) return { ok: true, status: status };
     // Duplicate-activation guard: one task per slot, ever.

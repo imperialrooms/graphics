@@ -64,7 +64,14 @@ function updateTask(id, patch, expectedVersion) {
       Category: patch.category, ScheduledDate: patch.date };
     applyUpdates_(sheet, rec._row, updates, appTaskColumns_());
     bumpVersion_(sheet, rec._row, rec.version);
-    logAudit_('Task updated', id, '');
+    // Record-level history (Task H): previous -> updated values in the
+    // audit detail, so a bad edit can be reversed from Activity_Log.
+    logAudit_('Task updated', id, changeDetail_([
+      ['Title', rec.title, patch.title],
+      ['Instructions', rec.instructions, patch.instructions],
+      ['Category', rec.category, patch.category],
+      ['ScheduledDate', rec.scheduledDate, patch.date]
+    ]));
     return { ok: true, version: rec.version + 1 };
   });
 }
@@ -91,7 +98,9 @@ function assignDesigner(taskId, designerEmail, expectedVersion) {
     setCell_(sheet, rec._row, 'Designer', designerEmail || '');
     if (rec.status === 'Ready to Start') setCell_(sheet, rec._row, 'Status', 'Queued');
     bumpVersion_(sheet, rec._row, rec.version);
-    logAudit_(designerEmail ? 'Designer assigned' : 'Designer unassigned', taskId, designerEmail || '');
+    logAudit_(designerEmail ? 'Designer assigned' : 'Designer unassigned', taskId,
+      changeDetail_([['Designer', oldDesigner, designerEmail || ''],
+        ['Status', rec.status, rec.status === 'Ready to Start' ? 'Queued' : rec.status]]));
     selectNextTaskForDesigner_(oldDesigner);
     selectNextTaskForDesigner_(designerEmail);
     return { ok: true, version: rec.version + 1 };
@@ -110,7 +119,7 @@ function updatePriority(taskId, priority, expectedVersion) {
     var sheet = getSheetOrThrow_(book, 'App_Tasks');
     setCell_(sheet, rec._row, 'Priority', priority);
     bumpVersion_(sheet, rec._row, rec.version);
-    logAudit_('Priority updated', taskId, priority);
+    logAudit_('Priority updated', taskId, changeDetail_([['Priority', rec.priority, priority]]));
     return { ok: true, version: rec.version + 1 };
   });
 }
@@ -154,7 +163,8 @@ function startTask_(book, rec, user, expectedVersion) {
   setCell_(sheet, rec._row, 'ActualStart', nowPk_()); // real start time, only on Start
   bumpVersion_(sheet, rec._row, rec.version);
   logTime_('start', rec.id, user.email);
-  logAudit_('Task started', rec.id, '');
+  logAudit_('Task started', rec.id, changeDetail_([['Status', rec.status, 'In Progress'],
+    ['ActualStart', rec.actualStart, nowPk_()]]));
   return { ok: true, version: rec.version + 1, startedAt: nowPk_() };
 }
 
@@ -179,7 +189,7 @@ function pauseTask_(book, rec, user, expectedVersion) {
   setCell_(sheet, rec._row, 'Status', 'Paused');
   bumpVersion_(sheet, rec._row, rec.version);
   logTime_('pause', rec.id, user.email);
-  logAudit_('Task paused', rec.id, '');
+  logAudit_('Task paused', rec.id, changeDetail_([['Status', rec.status, 'Paused']]));
   return { ok: true, version: rec.version + 1 };
 }
 
@@ -197,7 +207,7 @@ function resumeTask(taskId, expectedVersion) {
     var sheet = getSheetOrThrow_(book, 'App_Tasks');
     setCell_(sheet, rec._row, 'Status', 'Ready to Start');
     bumpVersion_(sheet, rec._row, rec.version);
-    logAudit_('Task resumed (Ready to Start)', rec.id, '');
+    logAudit_('Task resumed (Ready to Start)', rec.id, changeDetail_([['Status', rec.status, 'Ready to Start']]));
     return { ok: true, version: rec.version + 1 };
   });
 }
@@ -226,7 +236,8 @@ function completeTask_(book, rec, user, expectedVersion) {
   setCell_(sheet, rec._row, 'CompletedAt', completedAt);
   bumpVersion_(sheet, rec._row, rec.version);
   logTime_('complete', rec.id, user.email);
-  logAudit_('Task completed', rec.id, 'at ' + completedAt);
+  logAudit_('Task completed', rec.id, changeDetail_([['Status', rec.status, 'Completed'],
+    ['CompletedAt', rec.completedAt, completedAt]]));
   logActivity_('Task completed', rec.id, user.email);
   // Notify the task owner, then ready the next eligible task for this
   // designer (Queue.gs) and notify its owner and designer.
@@ -240,6 +251,20 @@ function completeTask_(book, rec, user, expectedVersion) {
 }
 
 // ---- helpers (shared with Slots.gs / Queue.gs) ----
+
+/** Record-level history (Task H): 'Field: "old" -> "new"' for each field
+ * that actually changed; unchanged fields are omitted, and a field with
+ * no change at all yields '(no change)'. The result goes in the audit
+ * Detail column so a bad edit can be reversed from Activity_Log. */
+function changeDetail_(changes) {
+  var parts = [];
+  changes.forEach(function (c) {
+    var oldV = c[1] === null || c[1] === undefined ? '' : String(c[1]);
+    var newV = c[2] === null || c[2] === undefined ? '' : String(c[2]);
+    if (oldV !== newV) parts.push(c[0] + ': "' + oldV + '" -> "' + newV + '"');
+  });
+  return parts.length ? parts.join('; ') : '(no change)';
+}
 
 // Exact 23 App_Tasks Sheet headings (Task C) — code must match the Sheet,
 // never the other way round. (Renamed 1 Dec 2026: TaskId->TaskID,
