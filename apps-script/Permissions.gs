@@ -30,14 +30,14 @@ var ALL_PERMISSIONS = [
 
 var ROLE_PERMISSIONS = {
   'Super Admin': ALL_PERMISSIONS.slice(),
-  'Admin': ['slot.view', 'slot.create', 'slot.edit.all', 'slot.approve',
+  'Admin': ['slot.view', 'slot.create', 'slot.edit.all', 'slot.approve', 'slot.delete',
     'task.view', 'task.create', 'task.edit.all', 'task.assign', 'task.priority',
-    'task.start', 'task.complete', 'task.urgent', 'report.view', 'report.export',
+    'task.start', 'task.complete', 'task.urgent', 'task.delete', 'report.view', 'report.export',
     'user.manage', 'user.create', 'user.edit', 'user.disable', 'user.remove',
     'permission.manage', 'settings.edit', 'audit.view', 'trash.restore', 'backup.export'],
   'Manager': ['slot.view', 'slot.create', 'slot.edit.all', 'slot.approve',
     'task.view', 'task.create', 'task.edit.all', 'task.assign', 'task.priority',
-    'task.urgent', 'report.view', 'report.export', 'audit.view', 'trash.restore'],
+    'task.urgent', 'report.view', 'report.export', 'audit.view'],
   'Task Owner': ['slot.view', 'slot.create', 'slot.edit.own',
     'task.view', 'task.create', 'task.edit.own', 'report.view'],
   'Designer': ['slot.view', 'task.view', 'task.start', 'task.complete', 'report.view']

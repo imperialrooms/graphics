@@ -32,7 +32,8 @@ function getDashboardStats() {
   var user = requirePermission_('task.view');
   var book = openBook_();
   var rows = readTab_(book, 'App_Tasks');
-  var visible = rows.filter(function (r) { return hasWebsiteAccess_(user, r.Website, 'task.view'); });
+  // Soft-deleted records never appear in normal lists (Task H).
+  var visible = rows.filter(function (r) { return r.Status !== 'Deleted' && hasWebsiteAccess_(user, r.Website, 'task.view'); });
   var count = function (status) { return visible.filter(function (r) { return r.Status === status; }).length; };
   var slots = [];
   try { slots = readTab_(book, 'App_Slots'); } catch (e) { /* App_Slots created in Task C. */ }
@@ -56,6 +57,7 @@ function getTasks(page, pageSize, filters) {
   var rows = readTab_(book, 'App_Tasks');
   var q = String(filters.query || '').toLowerCase();
   var visible = rows.map(function (r) { return normaliseTask_(r); }).filter(function (t) {
+    if (t.status === 'Deleted') return false; // soft-deleted: Recycle Bin only
     if (!hasWebsiteAccess_(user, t.website, 'task.view')) return false;
     if (filters.status && filters.status !== 'All' && t.status !== filters.status) return false;
     if (filters.website && filters.website !== 'All' && t.website !== filters.website) return false;
@@ -92,7 +94,7 @@ function getReports() {
   var user = requirePermission_('report.view');
   var book = openBook_();
   var rows = readTab_(book, 'App_Tasks');
-  var visible = rows.filter(function (r) { return hasWebsiteAccess_(user, r.Website, 'report.view'); });
+  var visible = rows.filter(function (r) { return r.Status !== 'Deleted' && hasWebsiteAccess_(user, r.Website, 'report.view'); });
   var byDesigner = {};
   visible.forEach(function (r) {
     var d = r.Designer || 'Unassigned';
@@ -222,6 +224,21 @@ function getSettings() {
   var out = {};
   rows.forEach(function (r) { out[r.Key || r.Setting] = r.Value; });
   return out;
+}
+
+/** One Settings value, with a default when the key has no row yet.
+ * Used for configurable values such as RecycleBinRetentionDays (90).
+ * The row itself is created by an admin via saveSetting() or directly
+ * in the Sheet; until then the default applies. */
+function getSettingValue_(key, defaultValue) {
+  try {
+    var book = openBook_();
+    var rows = readTab_(book, 'Settings');
+    for (var i = 0; i < rows.length; i++) {
+      if (String(rows[i].Key || rows[i].Setting || '') === key) return rows[i].Value;
+    }
+  } catch (e) { /* Settings tab missing — use the default. */ }
+  return defaultValue;
 }
 
 function saveSetting(key, value) {

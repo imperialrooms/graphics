@@ -15,7 +15,8 @@ let profile = null, perms = [], page = 'Dashboard', query = '', statusFilter = '
   brandFilter = 'All', designerFilter = 'All', taskPage = 1, taskTotal = 0,
   tasks = [], stats = null, slots = [], notifications = [], myTab = 'Assigned',
   month = 11, year = 2026, kind = 'slot', editing = null, refreshTimer = null, syncing = false,
-  designers = [], queue = [], queueLoaded = false, openTasks = [], openLoaded = false, openLoading = false;
+  designers = [], queue = [], queueLoaded = false, openTasks = [], openLoaded = false, openLoading = false,
+  bin = [], binPage = 1, binTotal = 0, binLoaded = false;
 
 const can = p => perms.indexOf(p) !== -1;
 function has(p) { return can(p); }
@@ -93,14 +94,15 @@ function renderNav() {
   const pages = ['Dashboard', ...(can('slot.view') ? ['Slot Calendar'] : []),
     ...(can('task.view') ? ['All Tasks', 'My Tasks'] : []),
     ...(can('slot.approve') ? ['Approvals'] : []),
-    ...(can('report.view') ? ['Reports'] : []), 'Settings'];
+    ...(can('report.view') ? ['Reports'] : []),
+    ...(can('trash.restore') ? ['Recycle Bin'] : []), 'Settings'];
   if (!pages.includes(page) && page !== 'Notifications') page = 'Dashboard';
   $('nav').innerHTML = pages.map(p => '<button class="' + (p === page ? 'active' : '') + '" onclick="go(\'' + p + '\')">' + p + '</button>').join('');
   $('heading').textContent = page;
   const unread = notifications.filter(n => !n.read).length;
   $('bell').textContent = 'Alerts' + (unread ? ' (' + unread + ')' : '');
 }
-function go(p) { page = p; query = ''; statusFilter = brandFilter = designerFilter = 'All'; taskPage = 1; openLoaded = false; loadTasks(); render(); }
+function go(p) { page = p; query = ''; statusFilter = brandFilter = designerFilter = 'All'; taskPage = 1; openLoaded = false; binLoaded = false; loadTasks(); render(); }
 function shift(n) { month += n; if (month < 0) { year--; month = 11; } if (month > 11) { year++; month = 0; } render(); }
 function badge(s) { return '<span class="pill ' + esc(s) + '">' + esc(s) + '</span>'; }
 function btn(label, code, cls) { return '<button type="button" class="' + (cls || '') + '" onclick="' + code + '">' + label + '</button>'; }
@@ -113,6 +115,7 @@ function table(ts) {
     (t.designer === profile.email && t.status === 'In Progress' ? btn('Pause', "doPause('" + t.id + "'," + t.version + ")") : '') + ' ' +
     (t.designer === profile.email && t.status === 'Paused' ? btn('Resume', "doResume('" + t.id + "'," + t.version + ")") : '') + ' ' +
     (can('task.urgent') && t.designer && ['Ready to Start', 'Queued', 'Paused'].indexOf(t.status) !== -1 ? btn('Urgent', "doUrgent('" + t.id + "'," + t.version + ")") : '') +
+    (can('task.delete') ? ' ' + btn('Delete', "doDeleteTask('" + t.id + "'," + t.version + ")") : '') +
     (can('task.assign') && t.status !== 'Completed' ? ' <select aria-label="Assign designer" onchange="doAssign(\'' + t.id + '\', this.value, ' + t.version + ')">' + designerOptions(t.designer) + '</select>' : '') +
     (can('task.priority') && t.status !== 'Completed' ? ' <select aria-label="Priority" onchange="doPriority(\'' + t.id + '\', this.value, ' + t.version + ')">' + ['P1', 'P2', 'P3', 'P4'].map(p => '<option' + (p === t.priority ? ' selected' : '') + '>' + p + '</option>').join('') + '</select>' : '') +
     '</td></tr>').join('') + '</tbody></table>' + (!ts.length ? '<p class="muted" style="padding:12px">No matching tasks.</p>' : '') + '</div>';
@@ -126,6 +129,13 @@ function doComplete(id, v) { call('completeTask', [id, v], r => { toast('Task co
 function doPause(id, v) { call('pauseTask', [id, v], () => { toast('Task paused.'); loadTasks(); }); }
 function doResume(id, v) { call('resumeTask', [id, v], () => { toast('Task resumed — Ready to Start.'); loadTasks(); }); }
 function doUrgent(id, v) { if (confirm('Mark this task urgent? The designer\'s current task will be paused.')) call('markUrgent', [id, v], () => { toast('Urgent task promoted.'); loadTasks(); }); }
+/* Soft delete (Task H): the record is NOT removed — its Status becomes
+   'Deleted' and a full snapshot goes to the Recycle Bin, where an admin
+   can restore it. Confirm first, then reload. */
+function doDeleteTask(id, v) { if (confirm('Delete this task? It will move to the Recycle Bin and can be restored by an administrator.')) call('deleteTask', [id, v], () => { toast('Task deleted — moved to the Recycle Bin.'); loadTasks(); loadStats(); loadNotifications(); }); }
+function doDeleteSlot(id, v) { if (confirm('Delete this slot? It will move to the Recycle Bin and can be restored by an administrator.')) call('deleteSlot', [id, v], () => { toast('Slot deleted — moved to the Recycle Bin.'); loadSlots(); loadTasks(); loadStats(); loadNotifications(); }); }
+function loadRecycleBin() { call('getRecycleBin', [binPage, 25], res => { bin = res.rows || []; binTotal = res.total || 0; binLoaded = true; render(); }); }
+function doRestore(recordId) { if (confirm('Restore this record to its original list with its original values?')) call('restoreRecord', [recordId], r => { toast('Restored: ' + (r.id || recordId) + '.'); loadRecycleBin(); loadTasks(); loadSlots(); loadStats(); }); }
 function doAssign(id, designerEmail, v) { call('assignDesigner', [id, designerEmail, v], () => { toast(designerEmail ? 'Designer assigned.' : 'Designer unassigned.'); loadTasks(); loadStats(); }); }
 function doPriority(id, priority, v) { call('updatePriority', [id, priority, v], () => { toast('Priority updated to ' + priority + '.'); loadTasks(); }); }
 function loadQueue() { call('getDesignerQueue', [profile.email], q => { queue = q || []; queueLoaded = true; render(); }); }
@@ -134,7 +144,7 @@ function moveQueue(i, dir) {
   const ids = queue.map(t => t.id); const tmp = ids[i]; ids[i] = ids[j]; ids[j] = tmp;
   call('reorderQueue', [profile.email, ids], () => { toast('Queue reordered.'); loadQueue(); });
 }
-function approve(id, yes, v) { call('approveSlot', [id, yes, v], r => { toast(yes ? 'Slot approved. Task ' + (r.taskId || '') + ' created.' : 'Slot rejected.'); loadSlots(); loadTasks(); loadStats(); }); }
+function approve(id, yes, v) { call('approveSlot', [id, yes, v], r => { toast(yes ? 'Slot approved. Task ' + (r.taskId || '') + ' created.' : 'Slot rejected.'); loadSlots(); loadTasks(); loadStats(); loadNotifications(); }); }
 
 function openForm(k, id) {
   kind = k; editing = id || null;
@@ -153,7 +163,7 @@ $('form').onsubmit = e => {
   const d = Object.fromEntries(new FormData(e.target));
   const payload = { title: d.title, website: d.brand, category: d.category, date: d.date, priority: d.priority, designer: d.designer, instructions: d.instructions };
   const fn = kind === 'slot' ? 'createSlot' : 'createTask';
-  call(fn, [payload], r => { $('modal').close(); toast((kind === 'slot' ? 'Slot requested: ' : 'Task created: ') + r.id); loadTasks(); loadSlots(); loadStats(); });
+  call(fn, [payload], r => { $('modal').close(); toast((kind === 'slot' ? 'Slot requested: ' : 'Task created: ') + r.id); loadTasks(); loadSlots(); loadStats(); loadNotifications(); });
 };
 
 function render() {
@@ -175,7 +185,7 @@ function render() {
     }
     h += '</div></div></section>';
   } else if (page === 'Approvals') {
-    h = '<section><h2>Slot requests</h2>' + slots.map(s => '<article><strong>' + esc(s.SlotID) + ' · ' + esc(s.Title) + '</strong><p>' + esc(s.Date) + ' · ' + esc(s.Website) + ' · ' + badge(s.Status) + '</p>' + (s.Status === 'Pending' ? btn('Approve', "approve('" + s.SlotID + "',true," + (s.Version || 1) + ")", 'primary') + ' ' + btn('Reject', "approve('" + s.SlotID + "',false," + (s.Version || 1) + ")") : '') + '</article>').join('') + '</section>';
+    h = '<section><h2>Slot requests</h2>' + slots.map(s => '<article><strong>' + esc(s.SlotID) + ' · ' + esc(s.Title) + '</strong><p>' + esc(s.Date) + ' · ' + esc(s.Website) + ' · ' + badge(s.Status) + '</p>' + (s.Status === 'Pending' ? btn('Approve', "approve('" + s.SlotID + "',true," + (s.Version || 1) + ")", 'primary') + ' ' + btn('Reject', "approve('" + s.SlotID + "',false," + (s.Version || 1) + ")") : '') + (can('slot.delete') ? ' ' + btn('Delete', "doDeleteSlot('" + s.SlotID + "'," + (s.Version || 1) + ")") : '') + '</article>').join('') + '</section>';
   } else if (page === 'All Tasks') {
     h = '<section><div class="toolbar">' + (can('task.create') ? btn('+ New task', "openForm('task')", 'primary') : '') +
       '<input id="search" placeholder="Search ID or task" value="' + esc(query) + '" onchange="query=this.value;taskPage=1;loadTasks()">' +
@@ -195,6 +205,12 @@ function render() {
   } else if (page === 'Notifications') {
     h = '<section><h2>Notification centre</h2>' + btn('Mark all read', "markRead()") +
       notifications.map(n => '<article><strong>' + esc(n.text) + (n.read ? '' : ' · New') + '</strong><small>' + esc(n.time) + '</small></article>').join('') + (!notifications.length ? '<p class="muted">No alerts yet.</p>' : '') + '</section>';
+  } else if (page === 'Recycle Bin') {
+    if (!binLoaded) loadRecycleBin();
+    h = '<section><h2>Recycle Bin</h2><p class="muted">Soft-deleted tasks and slots. Nothing here is permanently gone: restoring puts the record back with its original values and status. Entries older than the retention period (Settings: RecycleBinRetentionDays, default 90 days) can be purged by an administrator.</p>' +
+      (!binLoaded ? '<p class="muted">Loading…</p>' :
+      (bin.length ? bin.map(b => '<article><strong>' + esc(b.recordId) + ' · ' + esc(b.type) + ' · ' + esc(b.title) + '</strong><p>Deleted by ' + esc(b.deletedBy) + ' · ' + esc(b.deletedAt) + '</p>' + btn('Restore', "doRestore('" + esc(b.recordId) + "')", 'primary') + '</article>').join('') : '<p class="muted">Recycle Bin is empty.</p>')) +
+      '<div class="pager"><button type="button" ' + (binPage <= 1 ? 'disabled' : '') + ' onclick="binPage--;binLoaded=false;loadRecycleBin()">Previous</button><span>Page ' + binPage + ' · ' + binTotal + ' records</span><button type="button" ' + (binPage * 25 >= binTotal ? 'disabled' : '') + ' onclick="binPage++;binLoaded=false;loadRecycleBin()">Next</button></div></section>';
   } else if (page === 'Settings') {
     h = '<section><h2>Preferences</h2><label class="check"><input type="checkbox" ' + (document.body.classList.contains('dark') ? 'checked' : '') + ' onchange="toggleDark()"> Dark mode</label><p class="muted">Signed in as ' + esc(profile.name) + ' (' + esc(profile.email) + ') · role ' + esc(profile.role) + '. Permissions are managed by an administrator in Users &amp; Permissions.</p></section>';
     if (can('user.manage')) {
@@ -218,7 +234,9 @@ function setActive(email, active) {
   if (!active && !confirm('Disable this account? The user will be rejected on their next request.')) return;
   call('setUserActive', [email, active], () => { toast(active ? 'Account enabled.' : 'Account disabled.'); render(); });
 }
-/* Automatic background refresh every 60 seconds; skipped while a modal is open. */
-refreshTimer = setInterval(() => { if (!$('modal').open && profile) { loadStats(); loadTasks(); } }, 60000);
+/* Automatic background refresh every 60 seconds; skipped while a modal is open.
+   Notifications are refreshed too, so the centre never shows stale
+   'No alerts yet' after an approval or a new task. */
+refreshTimer = setInterval(() => { if (!$('modal').open && profile) { loadStats(); loadTasks(); loadNotifications(); } }, 60000);
 loadAll();
 </script>

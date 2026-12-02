@@ -43,7 +43,7 @@ function getDesignerQueue(designerEmail) {
   var rows = readTab_(book, 'App_Tasks');
   var queue = rows
     .map(function (r) { return normaliseTask_(r); })
-    .filter(function (t) { return t.designer === target && t.status !== 'Completed' && t.status !== 'Skipped'; })
+    .filter(function (t) { return t.designer === target && t.status !== 'Completed' && t.status !== 'Skipped' && t.status !== 'Deleted'; })
     .sort(queueComparator_);
   return queue;
 }

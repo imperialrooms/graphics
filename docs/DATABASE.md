@@ -36,13 +36,31 @@ script property — never in this repo.
 | Permissions | Permission, Description | Reference list of permission names. |
 | Websites | Code, Name, Active | Codes: YB, OXF, IR, MB, RP (config only). |
 | Categories | Category, Active | Sale banners, Email campaign, Blog images, Listing images. |
-| Notifications | Time, Recipient, Text, TaskID, Read | In-app only; no external email yet. (Reader also accepts TaskId / RecipientEmail spellings.) |
+| Notifications | NotificationID, RecipientEmail, Text, TaskID, Time, Read | In-app only; no external email yet. **Corrected 2 Dec 2026: the doc used to list Time, Recipient, Text, TaskID, Read — the live tab has NotificationID first and RecipientEmail, and the old append order put 'false' in the Time column, which is why notification times displayed as 'FALSE'. Code now matches the live headings; getNotifications() also repairs pre-fix rows (timestamp in NotificationID, FALSE in Time).** |
 | Activity_Log | Time, Actor, Action, RecordID, Detail | Append-only audit trail. **Corrected 1 Dec 2026: RecordId -> RecordID.** |
 | Time_Log | TaskId, Event, Actor, Time, Note | start / pause / complete events. |
 | Holidays | Date, Name | Days with no slot capacity / no queue eligibility. |
-| Recycle_Bin | RecordId, Type, Title, DeletedBy, DeletedAt, Data | Soft-deleted records; restore is admin-only. |
-| Settings | Key, Value, UpdatedAt | Application settings. |
+| Recycle_Bin | RecordID, Type, Title, DeletedBy, DeletedAt, OriginalData | Soft-deleted records; restore is admin-only. **Corrected 2 Dec 2026: the doc used to list RecordId and Data — the live tab has RecordID and OriginalData (full record as JSON).** OriginalData holds the complete snapshot (all 23 App_Tasks fields or all 14 App_Slots fields). |
+| Settings | Key, Value, Notes | Application settings. RecycleBinRetentionDays (default 90) controls purge retention. |
 | Backup_Log | Time, Actor, BackupName, FileId, TotalRecords, Note | One row per backup (Backup.gs). |
+
+## Soft delete and Recycle Bin (Task H, part 1)
+
+- Deleting a task or slot is soft only: its Status becomes `Deleted`
+  and a full snapshot (OriginalData, JSON) is copied to Recycle_Bin
+  with DeletedBy / DeletedAt. No row is ever removed from App_Tasks
+  or App_Slots by a delete — see RecycleBin.gs.
+- Deleted records are excluded from getTasks, getDashboardStats,
+  getReports, getSlots and getDesignerQueue; they appear only in the
+  Recycle Bin view (admin only).
+- Restore writes the snapshot back into the original row (in place)
+  with its original Status, removes the Recycle_Bin entry, and is
+  audit-logged. Restoring a record whose live version already exists
+  throws instead of overwriting.
+- Retention: RecycleBinRetentionDays in the Settings tab, default 90
+  days. purgeRecycleBin() (admin only) removes only Recycle_Bin
+  copies older than the retention; it is not wired to any automatic
+  trigger yet.
 
 ## Status mapping (original → application)
 

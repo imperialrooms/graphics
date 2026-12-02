@@ -20,7 +20,7 @@ step below is a manual action in the Apps Script editor.
    `Code.gs` (replace the existing file — it is the preserved checkpoint
    plus the single `?view=app` branch), `Auth.gs`, `Database.gs`,
    `Permissions.gs`, `Tasks.gs`, `Slots.gs`, `Queue.gs`,
-   `Notifications.gs`, `Backup.gs`, `AuditLog.gs`, `Settings.gs`,
+   `Notifications.gs`, `RecycleBin.gs`, `Backup.gs`, `AuditLog.gs`, `Settings.gs`,
    `Index.html`, `Styles.html`, `Scripts.html`, `appsscript.json`.
    Do not create a second `doGet` anywhere. There is exactly one,
    in `Code.gs`.

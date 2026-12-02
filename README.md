@@ -33,6 +33,7 @@ apps-script/
   Slots.gs         Slot requests, manager approval, slot-to-task linking
   Queue.gs         Designer queues, auto next-task, urgent interruption
   Notifications.gs In-app notifications only (no external email yet)
+  RecycleBin.gs    Soft delete, Recycle Bin, restore, retention purge
   Backup.gs        Backup copies + Backup_Log
   AuditLog.gs      Append-only audit trail
   Settings.gs      Public google.script.run API + Users & Permissions

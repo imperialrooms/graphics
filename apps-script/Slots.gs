@@ -72,7 +72,7 @@ function getSlots(page, pageSize, filters) {
   var book = openBook_();
   var rows = readTab_(book, 'App_Slots');
   var visible = rows.filter(function (r) {
-    return hasWebsiteAccess_(user, r.Website, 'slot.view');
+    return r.Status !== 'Deleted' && hasWebsiteAccess_(user, r.Website, 'slot.view');
   });
   return paginate_(visible, page, pageSize);
 }
