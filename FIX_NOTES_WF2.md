@@ -870,3 +870,149 @@ e. **S5 — slot delete/restore still mirrors the grid:** book a test
    (cell re-fills with the title).
 Then soft-delete the test task + test slot via the app and verify
 the Dashboard is back to the 1,344 baseline.
+
+## 18. Task completion + task-started notifications (2 Dec 2026, follow-up)
+
+User requirement (2 Dec 2026 17:49 PKT):
+1. When the designer completes a task, a notification must go to the
+   person whose task it was (the person who had the task done).
+2. When the next task comes in sequence (priority-wise) and the
+   designer starts it, a notification must go to the person who added
+   that task: the designer has now started their work.
+
+### Audit first — which transitions already notified (read in the code)
+
+| Transition | Already notified? | Who / text |
+|---|---|---|
+| Create task WITH designer (Tasks.gs `createTask` → `createAppTaskRecord_`) | DESIGNER only — owner NOT told | `notifyUser_(designer, 'New task: ' + title)` |
+| Create task WITHOUT designer (Queued) | No (nothing started) | — |
+| Assign designer, Queued/Ready → In Progress (`assignDesigner`) | DESIGNER only — owner NOT told | `notifyUser_(designer, 'New task: ' + title)` |
+| Start button, Ready → In Progress (`startTask_`) | **NO notification at all** | — |
+| Complete task (`completeTask_`) | **YES — owner already notified** | `notifyUser_(rec.owner, 'Completed: ' + rec.title)` — after the status change is persisted and Daily-synced |
+| Next task promoted to Ready to Start (`selectNextTaskForDesigner_`, called by `completeTask_`) | **YES — owner + designer already notified** | `notifyUser_(next.owner, 'Next task ready: ' + next.title)` and `notifyUser_(next.designer, 'Next task ready: ' + next.title)` — sent from `completeTask_`, not from the promotion itself |
+| Urgent override (`markUrgent`) | YES — urgent task's owner + designer, and each paused task's owner + designer | `'URGENT: ' + title`, `'Task paused: ' + title` |
+| Delete / restore task (`RecycleBin.gs`) | YES — owner | `'Deleted: ' + title`, `'Restored: ' + title` |
+| Slot approval requested / decided (`Slots.gs`) | YES — managers / slot owner | `'Slot approval requested: …'`, `'Approved: …'` / `'Rejected: …'` |
+| Tomorrow-slot reminder (`runTomorrowSlotReminder`) | YES — booker (+ Super Admin summary for legacy cells) | See §16 |
+| Pause / resume | No (status-only changes, no one to tell yet) | — |
+
+### What changed
+
+- **Completion notification — KEPT, not duplicated.** The audit
+  found `completeTask_` already notifies the task's owner
+  (`'Completed: ' + title`) after the Completed status is persisted
+  and mirrored to Daily Task. Per the no-duplicate rule, no second
+  completion notification was added: the owner was already told, and
+  adding another would double-notify every completion. The existing
+  text does not name the completing designer (it says
+  `'Completed: Blog Images'`, not `'completed by Ahmad'`); the text
+  was deliberately left unchanged so existing behaviour is not
+  altered — naming the designer in it is a one-line follow-up if the
+  user wants it.
+- **Started notification — NEW, one helper, three call sites**
+  (`notifyTaskStarted_`, Tasks.gs). Text:
+  `Designer Ahmad has started your task 'Blog Images' (TK-1356).`
+  It fires exactly ONCE per transition to In Progress:
+  - `createAppTaskRecord_` — create (or slot approval) WITH a
+    designer: the task starts immediately, so the owner is told.
+    Fires only after the App row + Daily row + SourceRow are fully
+    persisted, never on a rolled-back create.
+  - `assignDesigner` — Queued/Ready + designer → In Progress, in the
+    same block that already tells the designer (`'New task'`). A
+    re-assign of an already In Progress task does NOT re-fire (no
+    transition); Paused stays Paused (no fire); unassign (no
+    designer) cannot start anything.
+  - `startTask_` — the Start button on a Ready task, after the status
+    change is persisted and Daily-synced.
+  One call site per transition means one assign-and-start sends one
+  notification, never two. The helper is the only place the text is
+  built, so no caller can drift it.
+
+### Recipient rule (important)
+
+- The recipient is the task's **Owner email** (`rec.Owner` — the
+  signed-in app user who created/owns the task).
+- **Assign By is only a sale-person NAME** (e.g. 'Maham Khalid')
+  with no email and no account, so it cannot receive an in-app
+  notification — there is nowhere to send it. `createTask` resolves
+  an Assign By name to an Owner email ONLY when that name matches a
+  Users member; adding a sale person's Gmail to the Users tab is
+  what makes them notifiable. Until then the caller stays the owner
+  and the caller is the one notified.
+- **No self-notification:** when the owner IS the designer (owner
+  email equals designer email), the helper returns silently — a
+  designer starting their own task is not told about it.
+- **No owner, no notification:** an empty/unresolvable Owner is
+  skipped silently (audit note only); a missing recipient never
+  fails the task action.
+
+### Ready is not Started
+
+- Promotion to **Ready to Start** (`selectNextTaskForDesigner_`)
+  sends NO started notification — Ready is not Started. The owner
+  and designer already get `'Next task ready: …'` from
+  `completeTask_` when the promotion happens after a completion, and
+  that behaviour is left exactly as it is. The started notification
+  fires only when the task actually transitions to In Progress
+  (Start button, or an assign).
+- **Urgent override** (`markUrgent`) sets the urgent task to Ready
+  to Start, NOT In Progress — so it sends no started notification
+  either (it already sends `'URGENT: …'` to owner + designer). When
+  the designer later starts it, `startTask_` fires the started
+  notification.
+- **Restore** (`RecycleBin.gs`) is NOT a start: it returns the task
+  to its pre-delete status, and the owner was already told when the
+  task first started. Restoring an In Progress task therefore sends
+  no started notification (it still sends the existing
+  `'Restored: …'` notice).
+
+### Delivery + failure behaviour
+
+- All of these go through the existing `notifyUser_()` path (same
+  live 6-column Notifications order), so they appear in the
+  notification centre with bell + sound. No email
+  (`MailApp`/`sendEmail` — none added), no Teams.
+- A notification failure can never fail the task action:
+  `notifyUser_()` never throws, and the started notification is
+  sent AFTER the status change is persisted (and Daily-synced for
+  the primary record), never before.
+
+### Files changed (follow-up)
+
+| File | Lines | Change |
+|---|---|---|
+| apps-script/Tasks.gs | 841 → 889 | `notifyTaskStarted_()` helper + 3 call sites (`createAppTaskRecord_`, `assignDesigner`, `startTask_`); completion notification verified already present, kept as-is |
+| docs/DATABASE.md | 249 → 271 | New 'Task lifecycle notifications' subsection |
+| tests/manual-test-checklist.md | 89 → 99 | Notification cases N1–N5 |
+| FIX_NOTES_WF2.md | 872 → 1018 | This §18 |
+
+### Verification (local, 2 Dec 2026)
+
+- `node --check` passes on the changed .gs file.
+- Greps clean: no hardcoded Sheet/deployment/script IDs or emails;
+  no '12345'; no native `confirm()` / `alert()` / `prompt()` calls;
+  no `getDocumentLock()` calls; no `MailApp` / `sendEmail`.
+
+### Live-test checklist (Version 13 — needs deploy)
+
+a. **N1 — complete notifies the owner:** designer completes an In
+   Progress test task; the owner's centre shows `'Completed: <title>'`
+   (the pre-existing notification — verify it is the ONLY completion
+   notice, no duplicate).
+b. **N2 — assign-with-designer notifies once:** create a Queued test
+   task, assign a designer to it; the owner gets exactly ONE
+   `'Designer <name> has started your task '<title>' (<id>).'`
+   notification (and the designer gets their `'New task'` notice);
+   no second started notice.
+c. **N3 — Start button notifies:** a Ready to Start test task (e.g.
+   resumed from Paused, or promoted after a completion); the
+   designer presses Start; the owner gets the started notification.
+d. **N4 — owner == designer → no notification:** a task whose Owner
+   is the designer themself (needs a Designer-role sign-in; as Super
+   Admin this is only verifiable by code inspection) — starting it
+   sends no notification to that user.
+e. **N5 — refused assign sends nothing:** assign a Queued task to a
+   designer who already has a task In Progress; the assign is
+   refused with the error toast and NO started notification is sent.
+Then soft-delete the test task(s) via the app and verify the
+Dashboard is back to the 1,344 baseline.

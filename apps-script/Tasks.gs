@@ -94,6 +94,14 @@ function createAppTaskRecord_(book, f, user) {
   if (started) logTime_('start', id, user.email);
   logAudit_('Task created', id, 'website=' + f.website + '; daily row=' + dailyRow);
   logActivity_('Task created', id, user.email);
+  // Created WITH a designer = started immediately (§18): the owner is
+  // told the designer has started their work. The record is fully
+  // persisted by now (App row + Daily row + SourceRow), so the
+  // notification fires only on a real, saved start. The designer gets
+  // their own 'New task' notice from createTask() (not from here —
+  // approveSlot() also creates through this function and must not
+  // double-notify the designer).
+  if (started) notifyTaskStarted_(book, { id: id, title: f.title, owner: f.ownerEmail, designer: f.designerEmail });
   return { ok: true, id: id, dailyRow: dailyRow, status: started ? 'In Progress' : 'Queued' };
 }
 
@@ -256,11 +264,49 @@ function assignDesigner(taskId, designerEmail, expectedVersion) {
     if (newStatus === 'In Progress' && oldStatus !== 'In Progress') {
       logTime_('start', taskId, user.email);
       if (designerEmail) notifyUser_(designerEmail, 'New task: ' + rec.title, taskId);
+      // One transition, one started notification (§18): the owner is
+      // told the designer has started their work. Re-assigning an
+      // already In Progress task does not re-fire (no transition).
+      notifyTaskStarted_(book, { id: taskId, title: rec.title, owner: rec.owner, designer: designerEmail });
     }
     selectNextTaskForDesigner_(oldDesigner);
     selectNextTaskForDesigner_(designerEmail);
     return { ok: true, version: rec.version + 1, status: newStatus };
   });
+}
+
+/**
+ * Notify a task's owner that its designer has started it — exactly once
+ * per transition to In Progress (§18). Called from the three places a
+ * task can BECOME In Progress: createAppTaskRecord_ (create / slot
+ * approval WITH a designer), assignDesigner (Queued/Ready + designer),
+ * and startTask_ (Start button on a Ready task). One call site per
+ * transition, so one assign-and-start sends one notification, never two.
+ *
+ * Ready to Start is NOT a start: promotion (selectNextTaskForDesigner_)
+ * sends nothing here — the 'Next task ready' notice already goes out
+ * from completeTask_. Restore is NOT a start either: it returns the
+ * task to its pre-delete status, and the owner was already told when
+ * it first started.
+ *
+ * Recipient is rec.Owner (the signed-in app user who owns the task).
+ * Assign By is only a sale-person NAME with no account, so it cannot
+ * receive an in-app notification — adding that person's Gmail to the
+ * Users tab is what makes createTask resolve them as Owner (see
+ * createTask). Skips silently when there is no owner/designer or the
+ * owner IS the designer (no self-notification). Best effort:
+ * notifyUser_() never throws, so a notification failure can never
+ * fail the task action itself. `book` is needed only to resolve the
+ * designer's display name.
+ */
+function notifyTaskStarted_(book, rec) {
+  var owner = String(rec.owner || '').trim();
+  var designer = String(rec.designer || '').trim();
+  if (!owner || !designer) return;
+  if (owner.toLowerCase() === designer.toLowerCase()) return;
+  var name = designer;
+  try { name = userNameByEmail_(book, designer) || designer; } catch (e) { /* keep the email */ }
+  notifyUser_(owner, 'Designer ' + name + ' has started your task \'' + rec.title + '\' (' + rec.id + ').', rec.id);
 }
 
 function updatePriority(taskId, priority, expectedVersion) {
@@ -327,6 +373,8 @@ function startTask_(book, rec, user, expectedVersion) {
   logTime_('start', rec.id, user.email);
   logAudit_('Task started', rec.id, changeDetail_([['Status', rec.status, 'In Progress'],
     ['ActualStart', rec.actualStart, nowPk_()]]));
+  // The designer has actually started the work (§18): tell the owner.
+  notifyTaskStarted_(book, rec);
   return { ok: true, version: rec.version + 1, startedAt: nowPk_() };
 }
 

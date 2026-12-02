@@ -213,6 +213,28 @@ is stored as the literal value 'Inspire' — do not invent a code).
   Admin creates the month grid) is the control point. This deviates
   from the original Task F brief; see FIX_NOTES_WF2.md.
 
+### Task lifecycle notifications (Workflow v2, 2 Dec 2026)
+
+All in-app only (Notifications tab), via `notifyUser_()` — no email,
+no Teams. Full audit in FIX_NOTES_WF2.md §18.
+
+- **Task started** (`notifyTaskStarted_`, Tasks.gs): when a task
+  transitions to In Progress — create/approval WITH a designer,
+  assign, or the Start button — the task's **Owner email** gets
+  `Designer <name> has started your task '<title>' (<id>).` Exactly
+  once per transition; no self-notification when owner == designer.
+  Assign By is only a sale-person name with no account, so it cannot
+  receive a notification — adding that person's Gmail to the Users
+  tab is what makes `createTask` resolve them as Owner.
+- **Task completed** (`completeTask_`): the owner already got
+  `'Completed: <title>'` — verified present, kept as-is, no second
+  notice added.
+- **Next task ready:** on completion, the promoted task's owner +
+  designer already got `'Next task ready: <title>'`. Promotion to
+  Ready to Start alone sends no *started* notification — Ready is
+  not Started; the started notice fires only on the real In Progress
+  transition.
+
 ### Speed
 
 - The calendar grid is read ONLY when the Slots page opens (lazy);

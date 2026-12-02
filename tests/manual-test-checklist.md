@@ -81,6 +81,16 @@ labelled `TEST — <date> — delete after verification` and removed afterwards.
 | S4 | Designer has a Ready to Start task; mark another of their Queued tasks urgent (Ready task becomes Paused); read its Daily row | STATUS changed from blank to 'IN PROCESS' | |
 | S5 | Book a test cell; delete the slot via the app; restore it | Grid cell clears on delete, re-fills with the title on restore | |
 
+## Task completion + started notifications (FIX_NOTES_WF2.md §18)
+
+| # | Case | Expected | Actual |
+|---|------|----------|--------|
+| N1 | Designer completes an In Progress test task | Owner's centre shows `'Completed: <title>'` — the pre-existing notification, exactly ONE completion notice, no duplicate | |
+| N2 | Create a Queued test task, assign a designer to it | Owner gets exactly ONE `'Designer <name> has started your task '<title>' (<id>).'`; designer gets their `'New task'` notice; no second started notice | |
+| N3 | A Ready to Start test task (resumed from Paused, or promoted after a completion); designer presses Start | Owner gets the started notification | |
+| N4 | A task whose Owner is the designer themself (needs a Designer-role sign-in; as Super Admin verifiable by code inspection only) — designer starts it | No notification sent to that user (no self-notification) | |
+| N5 | Assign a Queued task to a designer who already has a task In Progress | Assign refused with the error toast; NO started notification sent | |
+
 ## After testing
 
 - [ ] All `TEST —` records removed from App_Tasks / App_Slots / Daily Task.
