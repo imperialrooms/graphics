@@ -89,14 +89,16 @@ function markNotificationsRead() {
 /* ------------------------------------------------------------------ */
 /* Tomorrow's slot reminder (Workflow v2 follow-up, 2 Dec 2026).      */
 /*                                                                     */
-/* The person whose slot is TOMORROW must add the task TODAY. A daily */
-/* time-driven trigger runs runTomorrowSlotReminder() at ~17:30 PKT    */
-/* (Day timer 17:00–18:00 — Apps Script cannot fire at an exact       */
-/* minute; see docs/DEPLOYMENT.md §9). It notifies each tomorrow-slot */
+/* The person whose slot is TOMORROW must add the task TODAY. A        */
+/* 15-minute trigger runs runTomorrowSlotReminder(); it sends only     */
+/* at/after the ReminderTime chosen in Settings (Settings key          */
+/* ReminderTime, default 5:30 PM — see Settings.gs; the time is       */
+/* never hardcoded). Before that time the function returns early       */
+/* after one small Settings read. It notifies each tomorrow-slot       */
 /* booker in-app, skips slots whose task is already added, dedupes    */
 /* one reminder per slot per day, and sends ONE summary to Super      */
 /* Admins for legacy grid cells with no booking on file. Sundays      */
-/* have no slots, so no reminder is sent.                             */
+/* have no slots, so no reminder is sent. See docs/DEPLOYMENT.md §9.  */
 /*                                                                     */
 /* Delivery is the in-app notification centre (bell + sound when the  */
 /* app is open; a desktop alert only when the tab is open and the     */
@@ -115,6 +117,16 @@ function markNotificationsRead() {
 function runTomorrowSlotReminder() {
   try {
     requirePermission_('notification.remind');
+    // User-chosen time (Settings key ReminderTime, default 5:30 PM):
+    // before that time, do nothing — one small Settings read only, no
+    // App_Slots / Notifications / grid reads, no lock, no audit row.
+    // The 15-minute trigger keeps firing; this early exit is what makes
+    // those runs cheap. 'HH:MM' strings compare correctly zero-padded.
+    var when = reminderTimeValue_();
+    var now = nowPk_().slice(11, 16); // 'HH:MM', Asia/Karachi
+    if (now < when) {
+      return { ok: true, sent: false, reason: 'before configured reminder time' };
+    }
     return withSheetLock_(function () {
       return tomorrowSlotReminder_();
     });

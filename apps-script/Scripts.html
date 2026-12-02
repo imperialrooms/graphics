@@ -539,6 +539,16 @@ function render() {
       '<label class="check"><input type="checkbox" ' + (notifEnabled() ? 'checked' : '') + ' onchange="setNotifEnabled(this.checked)"> Notifications (desktop + sound)</label>' +
       '<label class="check"><input type="checkbox" ' + (soundEnabled() ? 'checked' : '') + ' onchange="setSoundEnabled(this.checked)"> Sound alerts</label>' +
       '<p class="muted">Desktop notifications need browser permission and may be blocked inside the Apps Script iframe — the in-app Notification centre and sound alerts still work then. New alerts also appear in the centre (bell count) and play a sound when enabled.</p></section>';
+    /* Workflow v2 follow-up (2 Dec 2026): tomorrow-slot reminder time.
+       Chosen by the team in Settings (Settings key ReminderTime) — never
+       hardcoded. Admin/settings.edit only; the value loads from the
+       server when the Settings page opens. */
+    if (can('settings.edit')) {
+      h += '<section><h2>Slot reminders</h2><p class="muted">Every day, each person whose slot is tomorrow is reminded in-app to add the task today. Choose the time (Pakistan time) — the reminder is sent within 15 minutes after this time. Default 5:30 PM.</p>' +
+        '<label>Reminder time <input type="time" id="reminderTime"></label>' +
+        '<div class="toolbar">' + btn('Save reminder time', "saveReminderTime()", 'primary') + '</div></section>';
+      call('getReminderTime', [], t => { var el = $('reminderTime'); if (el) el.value = t || ''; });
+    }
     if (can('user.manage')) {
       h += '<section><h2>Users &amp; Permissions</h2><p class="muted">Loading users from the server…</p><div id="usersBox"></div></section>';
       call('listUsers', [], users => {
@@ -574,6 +584,16 @@ function markRead() { call('markNotificationsRead', [], () => { loadNotification
    The export downloads two CSV files in the browser via a Blob — the
    CSV text comes from the server, never through a third party. */
 function doBackupNow() { call('createBackup', [], r => { toast('Backup created: ' + r.name + '.'); render(); }); }
+/* Workflow v2 follow-up (2 Dec 2026): save the reminder time chosen in
+   Settings. The time input returns HH:MM (some browsers add seconds);
+   the server validates HH:MM and refuses anything else. */
+function saveReminderTime() {
+  var el = $('reminderTime');
+  var v = el ? String(el.value || '') : '';
+  if (v.length === 8) v = v.slice(0, 5); // 'HH:MM:SS' -> 'HH:MM'
+  if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(v)) return toast('Enter a valid time (HH:MM).', true);
+  call('setReminderTime', [v], () => { toast('Reminder time saved: ' + v + '.'); });
+}
 function downloadCsv(filename, text) {
   try {
     const blob = new Blob([text], { type: 'text/csv;charset=utf-8' });

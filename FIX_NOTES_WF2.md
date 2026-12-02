@@ -615,6 +615,101 @@ the Dashboard is back to the 1,344 baseline. The daily trigger
 itself is created by the deploy task (docs/DEPLOYMENT.md §9) — it
 was NOT created by this change.
 
+### Reminder time made selectable in Settings (2 Dec 2026 17:46 PKT — supersedes the day-timer plan above)
+
+The user: the reminder time must NOT be fixed anywhere — the team
+must be able to select the time themselves in the app's Settings.
+Nothing about the time is hardcoded. This subsection changes the
+design above; the rest of §16 (who is reminded, skip rules, dedupe,
+legacy cells, delivery limits, permission gate) is unchanged.
+
+- **Settings key `ReminderTime`**, value `HH:MM` in 24-hour
+  Asia/Karachi time, in the Settings tab (Key, Value, Notes — the
+  live 3-column layout) like the other Settings keys. Default
+  `17:30` when the key is missing or unreadable. The default is the
+  ONLY `17:30` literal in code (Settings.gs
+  `REMINDER_TIME_DEFAULT_`); the time itself is never hardcoded
+  anywhere else.
+- **Server (Settings.gs):** `getReminderTime()` (returns the stored
+  value or the default) and `setReminderTime(time)` — validates
+  HH:MM (00:00–23:59) and writes via the existing `saveSetting()`.
+  Both are gated on the existing `settings.edit` permission (Super
+  Admin + Admin); no new permission was invented. The trigger path
+  reads through the internal `reminderTimeValue_()` (same
+  `getSettingValue_()` helper as the other Settings keys).
+- **Client (Scripts.html, Settings page):** a "Slot reminders"
+  section (shown only to `settings.edit` holders) with a time input
+  (`<input type="time">`) that loads the current value when the
+  Settings page opens, and a Save button (`saveReminderTime()`)
+  that toasts success/failure. No native `confirm()` / `alert()` /
+  `prompt()`.
+- **Early exit in `runTomorrowSlotReminder()` (Notifications.gs):**
+  at the START — after the `notification.remind` gate, before the
+  sheet lock — it reads the configured time and the current PKT time
+  as `HH:MM`. If now < configured time it returns `{ok: true, sent:
+  false, reason: 'before configured reminder time'}` WITHOUT reading
+  App_Slots / Notifications / the grid (no Sheet reads at all on the
+  early path, apart from the one small Settings read; no lock, no
+  audit row). At/after the configured time the existing logic runs
+  unchanged. The existing once-per-day dedupe still guarantees at
+  most one reminder per slot per day even if the time is changed
+  later in the day.
+- **Trigger design change (NOT created by this change):** the trigger
+  is NO LONGER a daily 17:00–18:00 day timer (that was the plan in
+  the §16 history above). It is a **15-minute interval trigger**
+  (`everyMinutes(15)`) on `runTomorrowSlotReminder`, so the reminder
+  lands within 15 minutes after whatever time the team chose. The
+  15-minute cadence is cheap because of the early exit: most runs
+  cost one small Settings read and nothing else. **Exact-minute
+  honesty still applies:** the reminder lands within 15 minutes
+  after the chosen time, never exactly on it — do not promise the
+  chosen minute sharp.
+- `runTomorrowSlotReminder()` stays gated on
+  `notification.remind` and is NOT exposed in Scripts.html — only
+  `getReminderTime()` / `setReminderTime()` are client-callable.
+
+### Files changed (time-selectable reminder)
+
+| File | Lines | Change |
+|---|---|---|
+| apps-script/Settings.gs | 294 → 330 | `REMINDER_TIME_DEFAULT_`, `isReminderTime_()`, `reminderTimeValue_()`, `getReminderTime()`, `setReminderTime()` |
+| apps-script/Notifications.gs | 224 → 236 | Early exit in `runTomorrowSlotReminder()`; header comment rewritten (no fixed time) |
+| apps-script/Permissions.gs | 117 → 117 | Comment only (no `~17:30` literal left) |
+| apps-script/Scripts.html | 610 → 630 | "Slot reminders" Settings section + `saveReminderTime()` |
+| docs/DEPLOYMENT.md | 320 → 346 | §9 rewritten: selectable time, 15-minute trigger, early exit, new test step 7 |
+| tests/manual-test-checklist.md | 85 → 89 | Reminder cases R6–R9 |
+| FIX_NOTES_WF2.md | 777 → 872 | This §16 subsection |
+
+### Verification (local, 2 Dec 2026)
+
+- `node --check` passes on every changed `.gs` file and on the
+  extracted Scripts.html script block.
+- Greps clean: no hardcoded Sheet/deployment/script IDs or emails;
+  no `12345`; no native `confirm()` / `alert()` / `prompt()` calls;
+  no `getDocumentLock()` calls; no `runTomorrowSlotReminder` in
+  Scripts.html (no client exposure); no `17:00–18:00` day-timer
+  reference left in the reminder docs/code except as history in §16
+  above; exactly one `17:30` literal in code (the default fallback
+  in Settings.gs).
+
+### Live-test checklist (Version 13 — needs deploy, then a manual run)
+
+f. **Change the time in Settings → Slot reminders to a time later
+   than now**, run `runTomorrowSlotReminder()` from the editor:
+   returns `{ok: true, sent: false, reason: 'before configured
+   reminder time'}` and nothing is sent.
+g. **Change it to a time earlier than now**, run it again: the
+   reminder is sent (booker notified).
+h. **After a send, change the time to a later time today**, run it
+   again: still no second send (once per slot per day).
+i. **Invalid time** (`25:00`, or empty): the save is refused with
+   an error toast and the stored value is unchanged.
+Then set the time back to the team's chosen time, soft-delete the
+test task + test slot via the app, and verify the Dashboard is back
+to the 1,344 baseline. The 15-minute trigger itself is created by
+the deploy task (docs/DEPLOYMENT.md §9) — it was NOT created by
+this change.
+
 ## 17. App ↔ Sheet sync coverage audit + task-delete marker (2 Dec 2026, follow-up)
 
 User requirement (2 Dec 2026 17:27 PKT): anything added, edited or

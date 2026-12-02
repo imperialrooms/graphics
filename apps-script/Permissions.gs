@@ -9,7 +9,7 @@
  *   slot.view, slot.create, slot.book, slot.approve, task.view, task.create,
  *   task.assign, task.priority, task.start, task.complete, task.urgent,
  *   report.view, user.manage, audit.view, trash.restore, backup.export,
- *   notification.remind (Super Admin + Admin only — the ~17:30 PKT
+ *   notification.remind (Super Admin + Admin only — the
  *   tomorrow-slot reminder trigger; see Notifications.gs)
  * plus, in production: slot.edit.own, slot.edit.all, task.edit.own,
  * task.edit.all, slot.delete, task.delete, report.export, user.create,

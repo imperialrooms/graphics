@@ -242,11 +242,11 @@ including Super Admin.
 - Dashboard counts are unchanged (1,344 baseline) and no historical
   Daily Task / Slot row was edited except through its own task/cell.
 
-## 9. Tomorrow's slot reminder — ~17:30 PKT (Workflow v2 follow-up, 2 Dec 2026)
+## 9. Tomorrow's slot reminder — time chosen in Settings (Workflow v2 follow-up, 2 Dec 2026; time made selectable 2 Dec 2026 17:46 PKT)
 
 The person whose slot is **tomorrow** must add the task **today**.
-At ~17:30 PKT every day, the trigger function
-`runTomorrowSlotReminder()` (Notifications.gs) notifies each
+A trigger runs `runTomorrowSlotReminder()` (Notifications.gs) every
+15 minutes; at/after the time the team chose, it notifies each
 tomorrow-slot booker in-app: *"Reminder: tomorrow (Wednesday, Dec 3)
 your slot 'Blog Posts — MLB' is due… Add the task today so the
 designer can start it tomorrow. [S-1234]"*.
@@ -256,7 +256,8 @@ designer can start it tomorrow. [S-1234]"*.
   task is created, which is the existing flow.
 - **Skipped:** a slot whose task is already added (an App_Tasks row
   links its SlotID), and any slot already reminded today (one
-  reminder per slot per day — the function re-run sends nothing new).
+  reminder per slot per day — the function re-run sends nothing new,
+  even if the time is changed later in the day).
 - **Sundays:** no slots, no reminder. If tomorrow is a Sunday the
   function logs 'tomorrow is Sunday' and sends nothing.
 - **Legacy grid cells:** a non-empty cell in tomorrow's grid row with
@@ -274,17 +275,33 @@ designer can start it tomorrow. [S-1234]"*.
   on `notification.remind` (Super Admin + Admin). It is NOT listed
   in Scripts.html — and that alone would not be a gate, because
   `google.script.run` can call any global function, so the gate is
-  what actually keeps it out of the client.
+  what actually keeps it out of the client. The time itself is
+  changed through `getReminderTime()` / `setReminderTime()`
+  (Settings.gs, gated on `settings.edit`), which ARE client-callable.
 
-### The exact-minute limitation — read this before promising 17:30
+### The time is chosen in Settings — nothing is fixed
 
-Apps Script time-driven triggers fire **sometime inside a one-hour
-window** chosen by Google; an exact 17:30 is NOT possible. The
-trigger below is a Day timer 17:00–18:00, so the reminder lands
-between 17:00 and 18:00 PKT — "around 5:30 PM", not exactly 5:30 PM.
-Do not tell the team it will arrive at 17:30 sharp. The notification
-text itself carries the full date and slot, so the exact minute does
-not change what the user must do.
+The reminder time is the Settings key **`ReminderTime`**, value
+`HH:MM` in 24-hour Asia/Karachi time, **default 5:30 PM** when the
+key is missing or unreadable. Change it in the app: **Settings →
+Slot reminders** — pick the time, press **Save reminder time**
+(admin / `settings.edit` only). No code change and no trigger change
+is needed; the next trigger run picks the new time up. The time is
+not fixed anywhere: the only `17:30` literal in code is the default
+fallback in Settings.gs.
+
+### The exact-minute limitation — read this before promising a time
+
+Apps Script triggers fire on a schedule, not at an exact minute.
+The trigger below runs every 15 minutes, so the reminder lands
+**within 15 minutes after the chosen time** — never exactly on it.
+Do not tell the team it will arrive at the chosen minute sharp. The
+notification text itself carries the full date and slot, so the exact
+minute does not change what the user must do. Before the chosen time
+each run exits early (`{ok: true, sent: false, reason: 'before
+configured reminder time'}`) after one small Settings read — no
+App_Slots / Notifications / grid reads, no lock, no audit row — so
+the 15-minute cadence costs almost nothing.
 
 ### Trigger configuration (manual — no trigger is created by code)
 
@@ -298,7 +315,7 @@ returns `{ok: false, error: 'Access denied.'}`).
 
 | Function | Schedule (Asia/Karachi) | Notes |
 |---|---|---|
-| `runTomorrowSlotReminder` | Daily, Day timer 17:00–18:00 | ~17:30 PKT. In-app reminder to tomorrow's slot bookers. |
+| `runTomorrowSlotReminder` | Every 15 minutes | Sends only at/after the configured ReminderTime; early-exits before it. |
 
 ### How to test (no trigger needed)
 
@@ -316,5 +333,14 @@ returns `{ok: false, error: 'Access denied.'}`).
 6. If tomorrow's grid row has a legacy cell (non-empty, no booking
    on file), the Super Admins get ONE summary notification; if there
    is no such cell, no admin message is sent.
-7. Clean up: soft-delete the test task and test slot via the app,
+7. **Time selection:** in Settings → Slot reminders, set the time
+   to a time later than now and run the function from the editor —
+   it returns `{ok: true, sent: false, reason: 'before configured
+   reminder time'}` and nothing is sent. Set it to a time earlier
+   than now and run it again — the reminder is sent. After a send,
+   change the time to a later time today and run it again — still no
+   second send (once per slot per day). Set the time back to the
+   team's chosen time when done. An invalid time (e.g. `25:00`) is
+   refused with an error and the stored value is unchanged.
+8. Clean up: soft-delete the test task and test slot via the app,
    and verify the Dashboard is back to the 1,344 baseline.

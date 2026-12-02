@@ -57,7 +57,7 @@ labelled `TEST — <date> — delete after verification` and removed afterwards.
 | D2 | Remove / demote the only Super Admin | Refused, same message | |
 | D3 | Add a second Super Admin, then disable the first | Allowed, and audited | |
 
-## Tomorrow's slot reminder (~17:30 PKT)
+## Tomorrow's slot reminder (time chosen in Settings)
 
 | # | Case | Expected | Actual |
 |---|------|----------|--------|
@@ -66,6 +66,10 @@ labelled `TEST — <date> — delete after verification` and removed afterwards.
 | R3 | Create the task for that slot; run the function again | No reminder (task already added) | |
 | R4 | Legacy grid cell for tomorrow (non-empty, no App_Slots row) | Super Admins get ONE summary listing date/category/site/cell text; no direct reminder to anyone | |
 | R5 | Tomorrow is a Sunday | Log says 'tomorrow is Sunday'; no notification sent | |
+| R6 | In Settings → Slot reminders, set the time to a time later than now; run `runTomorrowSlotReminder()` manually from the editor | Returns `{ok: true, sent: false, reason: 'before configured reminder time'}`; nothing sent, no audit row | |
+| R7 | Set the time to a time earlier than now; run the function again | Reminder is sent (booker notified) | |
+| R8 | After a send, change the time to a later time today; run the function again | Still no second send (once per slot per day) | |
+| R9 | Try to save an invalid time (`25:00`, or empty) in Settings | Refused with an error toast; stored ReminderTime unchanged | |
 
 ## App ↔ Sheet sync coverage (FIX_NOTES_WF2.md §17)
 

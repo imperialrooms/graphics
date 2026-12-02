@@ -292,3 +292,39 @@ function saveSetting(key, value) {
     return { ok: true };
   });
 }
+
+// ---- Tomorrow-slot reminder time (Workflow v2 follow-up, 2 Dec 2026) ----
+
+/** Default reminder time (HH:MM, Asia/Karachi) when no ReminderTime
+ * Settings row exists or the stored value is unreadable. This is the
+ * ONLY literal of its kind in code — the time itself is chosen by the
+ * team in the app's Settings page, never hardcoded anywhere else. */
+var REMINDER_TIME_DEFAULT_ = '17:30';
+
+/** HH:MM, 24-hour (00:00–23:59). */
+function isReminderTime_(v) {
+  return /^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(String(v || ''));
+}
+
+/** Configured reminder time, or the default. Never throws. Read by
+ * runTomorrowSlotReminder() (Notifications.gs) on every trigger run. */
+function reminderTimeValue_() {
+  var v = getSettingValue_('ReminderTime', REMINDER_TIME_DEFAULT_);
+  return isReminderTime_(v) ? String(v) : REMINDER_TIME_DEFAULT_;
+}
+
+/** Current reminder time for the Settings page. Admin/settings.edit
+ * only — the section is only shown to users who can change it. */
+function getReminderTime() {
+  requirePermission_('settings.edit');
+  return reminderTimeValue_();
+}
+
+/** Save the reminder time chosen in Settings. Validates HH:MM; the
+ * Settings row is created on first save (saveSetting). */
+function setReminderTime(time) {
+  requirePermission_('settings.edit');
+  if (!isReminderTime_(time)) throw new Error('Enter a valid time (HH:MM, 00:00–23:59).');
+  saveSetting('ReminderTime', String(time));
+  return { ok: true, time: String(time) };
+}
