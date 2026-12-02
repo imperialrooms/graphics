@@ -67,6 +67,16 @@ labelled `TEST — <date> — delete after verification` and removed afterwards.
 | R4 | Legacy grid cell for tomorrow (non-empty, no App_Slots row) | Super Admins get ONE summary listing date/category/site/cell text; no direct reminder to anyone | |
 | R5 | Tomorrow is a Sunday | Log says 'tomorrow is Sunday'; no notification sent | |
 
+## App ↔ Sheet sync coverage (FIX_NOTES_WF2.md §17)
+
+| # | Case | Expected | Actual |
+|---|------|----------|--------|
+| S1 | Create a test task with Designer Comment 'TEST — delete marker'; delete it via the app; read its Daily Task row | STATUS unchanged (e.g. 'IN PROCESS'); DESIGNER COMMENT starts `'[Deleted in app] TEST — delete marker'`; App_Tasks Status 'Deleted'; Recycle_Bin snapshot holds the ORIGINAL comment (no marker) | |
+| S2 | Restore the task from the Recycle Bin; read the Daily row again | DESIGNER COMMENT back to 'TEST — delete marker' (no prefix); STATUS back to the original; all values match pre-delete | |
+| S3 | Designer has a Paused task; complete their other In Progress task so the Paused task is promoted to Ready to Start; read its Daily row | STATUS changed from 'IN PROCESS' to blank | |
+| S4 | Designer has a Ready to Start task; mark another of their Queued tasks urgent (Ready task becomes Paused); read its Daily row | STATUS changed from blank to 'IN PROCESS' | |
+| S5 | Book a test cell; delete the slot via the app; restore it | Grid cell clears on delete, re-fills with the title on restore | |
+
 ## After testing
 
 - [ ] All `TEST —` records removed from App_Tasks / App_Slots / Daily Task.

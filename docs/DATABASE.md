@@ -22,7 +22,7 @@ script property — never in this repo.
 
 | Tab | Notes |
 |---|---|
-| Daily Task | Historical source of truth, AND the live mirror for new app tasks: every app task create/update writes its row here in the exact 11-column format (dual-write, Tasks.gs). New rows take the next TK number; updates touch only the task's own row (App_Tasks.SourceRow). Soft delete never touches this tab; restore re-syncs it. Historical rows are never edited in bulk. |
+| Daily Task | Historical source of truth, AND the live mirror for new app tasks: every app task create/update writes its row here in the exact 11-column format (dual-write, Tasks.gs). New rows take the next TK number; updates touch only the task's own row (App_Tasks.SourceRow). Soft delete marks the row ('[Deleted in app] ' prepended to DESIGNER COMMENT, STATUS preserved); restore strips the marker and re-syncs the row. The row itself is never removed. Historical rows are never edited in bulk. |
 | Slot | Original slot data — the month calendar grid (see below). Bookings write into grid cells; Super Admin month creation appends new date rows. Footer rows ('Skipped', 'Extra', 'web not assigned to anyone') are never touched. |
 
 ### Application tabs (created in Task C)
@@ -154,9 +154,14 @@ is stored as the literal value 'Inspire' — do not invent a code).
   restores the App_Tasks row from the pre-change snapshot (best
   effort), writes a FAILED audit row, notifies Super Admins, and
   throws. The App and the Sheet never silently diverge.
-- **Soft delete** never touches the Daily Task row (the old Sheet has
-  no deleted marker; the Recycle Bin is the record). **Restore**
-  re-syncs the Daily row from the restored record.
+- **Soft delete** marks the Daily Task row: '[Deleted in app] ' is
+  prepended to its DESIGNER COMMENT, preserving the existing comment
+  and the original STATUS (the STATUS validation list is
+  IN PROCESS/SKIPPED/PENDING/COMPLETE — 'DELETED' is not an allowed
+  value, so it can never be written there). The Daily row itself is
+  never removed: deleting a row would shift every row below it and
+  break SourceRow pinning. **Restore** strips the marker and
+  re-syncs the Daily row from the restored record. See FIX_NOTES_WF2.md §17.
 
 ### Slot calendar grid (live Slot tab)
 

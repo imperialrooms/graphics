@@ -7,6 +7,11 @@
  *   record (all original values) into the Recycle_Bin tab, with
  *   DeletedAt / DeletedBy. The original row stays in place, so the
  *   record is recoverable and the audit trail is never broken.
+ *   Workflow v2 (§17): deleting a task ALSO marks its Daily Task row
+ *   ('[Deleted in app] ' prepended to DESIGNER COMMENT — STATUS and
+ *   every other Daily column are left untouched, so the original
+ *   status survives for restore). Deleting a slot also clears its
+ *   grid cell (Slots.gs). No Daily Task row is ever removed.
  * - Recycle_Bin headings are the exact live Sheet headings (read
  *   2 Dec 2026): RecordID, Type, Title, DeletedBy, DeletedAt,
  *   OriginalData. OriginalData is the full record as JSON (all 23
@@ -49,7 +54,13 @@ function snapshotRow_(rec) {
   return JSON.stringify(snap);
 }
 
-/** Soft-delete a task: Status -> 'Deleted', snapshot -> Recycle_Bin. */
+/** Soft-delete a task: Status -> 'Deleted', snapshot -> Recycle_Bin,
+ * and the Daily Task row is marked: '[Deleted in app] ' is prepended
+ * to its DESIGNER COMMENT (RecycleBin §17 — STATUS and every other
+ * Daily column are left untouched, so the original status survives
+ * for restore). The Daily mark never fails the delete: a missing
+ * Daily row is recorded in the audit detail and the App delete
+ * still stands. */
 function deleteTask(taskId, expectedVersion) {
   var user = requirePermission_('task.delete');
   return withSheetLock_(function () {
@@ -64,7 +75,9 @@ function deleteTask(taskId, expectedVersion) {
     appendRow_(book, 'Recycle_Bin', [rec.id, 'Task', rec.title, user.email, nowPk_(), snapshotRow_(rec)]);
     setCell_(sheet, rec._row, 'Status', 'Deleted');
     bumpVersion_(sheet, rec._row, rec.version);
-    logAudit_('Task deleted', rec.id, 'previous status=' + previousStatus + '; snapshot in Recycle_Bin');
+    var dailyMarked = false;
+    try { dailyMarked = markDailyTaskDeleted_(book, rec); } catch (e) { dailyMarked = false; }
+    logAudit_('Task deleted', rec.id, 'previous status=' + previousStatus + '; snapshot in Recycle_Bin' + (dailyMarked ? '; Daily Task row marked deleted' : '; no Daily Task row to mark'));
     logActivity_('Task deleted', rec.id, user.email);
     notifyUser_(rec.owner, 'Deleted: ' + rec.title, rec.id);
     selectNextTaskForDesigner_(rec.designer);
@@ -180,10 +193,13 @@ function getRecycleBinEntry_(recordId) {
 
 /** Write a task snapshot back into App_Tasks (in place if the row still exists).
  * Workflow v2: the Daily Task row is re-synced from the restored record
- * (soft delete never touched it, so the restore puts the same values
- * back). A Daily sync failure is audit-logged and alerted but does NOT
- * fail the restore — the App record is the authority and the row can
- * be repaired with repairDailySync(). */
+ * and the '[Deleted in app] ' marker is stripped from its DESIGNER
+ * COMMENT first (the re-sync alone would drop the prefix, since the
+ * App record never held it — the explicit strip makes the restore
+ * correct even if the sync path changes). A Daily sync failure is
+ * audit-logged and alerted but does NOT fail the restore — the App
+ * record is the authority and the row can be repaired with
+ * repairDailySync(). */
 function restoreTaskRow_(book, snap) {
   var sheet = getSheetOrThrow_(book, 'App_Tasks');
   var existing = findAppTask_(book, snap.id);
@@ -199,6 +215,7 @@ function restoreTaskRow_(book, snap) {
     updates['Status'] = snap.status; // original status, not 'Deleted'
     applyUpdates_(sheet, existing._row, updates, appTaskColumns_());
     bumpVersion_(sheet, existing._row, existing.version);
+    try { unmarkDailyTaskDeleted_(book, { id: snap.id, sourceRow: snap.sourceRow }); } catch (e) { /* the re-sync below still removes the marker */ }
     try {
       var restored = findAppTask_(book, snap.id);
       if (restored) syncTaskToDaily_(book, restored);
@@ -215,6 +232,7 @@ function restoreTaskRow_(book, snap) {
     return v === undefined ? '' : v;
   });
   appendRow_(book, 'App_Tasks', row);
+  try { unmarkDailyTaskDeleted_(book, { id: snap.id, sourceRow: snap.sourceRow }); } catch (e) { /* the re-sync below still removes the marker */ }
   try {
     var appended = findAppTask_(book, snap.id);
     if (appended) syncTaskToDaily_(book, appended);

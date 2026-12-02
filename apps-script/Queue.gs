@@ -77,6 +77,13 @@ function selectNextTaskForDesigner_(designerEmail) {
   var sheet = getSheetOrThrow_(book, 'App_Tasks');
   setCell_(sheet, next._row, 'Status', 'Ready to Start');
   bumpVersion_(sheet, next._row, next.version);
+  // Workflow v2 (§17): the promotion is a status change in the app,
+  // so it is mirrored to Daily Task — a Paused task's Daily STATUS
+  // goes from 'IN PROCESS' to blank (a Queued task's stays blank, a
+  // Daily no-op). Best effort: a mirror failure must not fail the
+  // promotion — it is audit-logged and repairable with
+  // repairDailySync().
+  syncTaskBestEffort_(book, next, 'next-task promotion');
   logAudit_('Task ready', next.id, 'designer=' + designerEmail);
   return next;
 }
@@ -137,6 +144,11 @@ function markUrgent(taskId, expectedVersion) {
         stopElapsed_(sheet, other);
         setCell_(sheet, r._row, 'Status', 'Paused');
         bumpVersion_(sheet, r._row, other.version);
+        // Workflow v2 (§17): a Ready to Start task paused here has its
+        // Daily STATUS change from blank to 'IN PROCESS', so it is
+        // mirrored. (In Progress -> Paused is a Daily no-op: both map
+        // to 'IN PROCESS'.) Best effort — see syncTaskBestEffort_.
+        syncTaskBestEffort_(book, other, 'paused for urgent task');
         logAudit_('Paused for urgent task', r.TaskID, 'urgent=' + rec.id);
         notifyUser_(r.Owner, 'Task paused: ' + r.Title, r.TaskID);
         notifyUser_(r.Designer, 'Task paused: ' + r.Title, r.TaskID);
@@ -147,8 +159,9 @@ function markUrgent(taskId, expectedVersion) {
     bumpVersion_(sheet, rec._row, rec.version);
     // Workflow v2: the urgent task's Priority + Status change is mirrored
     // to Daily Task before any notification fires (a failed mirror rolls
-    // the urgent task back; the tasks paused above keep 'IN PROCESS' in
-    // Daily Task, so their mirror does not change).
+    // the urgent task back). The tasks paused above are mirrored too
+    // (best effort, inside the loop): a Ready to Start task paused
+    // here has its Daily STATUS change from blank to 'IN PROCESS'.
     syncTaskOrRollback_(book, rec);
     logAudit_('Urgent override', rec.id, 'designer=' + rec.designer);
     notifyUser_(rec.owner, 'URGENT: ' + rec.title, rec.id);

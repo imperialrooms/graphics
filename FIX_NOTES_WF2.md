@@ -614,3 +614,164 @@ Then soft-delete the test task + test slot via the app and verify
 the Dashboard is back to the 1,344 baseline. The daily trigger
 itself is created by the deploy task (docs/DEPLOYMENT.md §9) — it
 was NOT created by this change.
+
+## 17. App ↔ Sheet sync coverage audit + task-delete marker (2 Dec 2026, follow-up)
+
+User requirement (2 Dec 2026 17:27 PKT): anything added, edited or
+deleted in the app (slots or tasks) must also be added, edited or
+deleted in the Google Sheet behind, in the user's own format. This
+section is the audit — every operation read in the code, not guessed
+— plus the fixes it found.
+
+### Coverage table — task operations (Daily Task tab)
+
+| Operation (server function) | App effect | Sheet effect on the task's Daily Task row | Covered? |
+|---|---|---|---|
+| Create task (`createTask` / `createAppTaskRecord_`) | App_Tasks row appended (next TK number); SourceRow pinned | Daily Task row appended with the SAME TK number, same 11-col format | YES |
+| Edit task (`updateTask`) | App_Tasks fields updated | Whole Daily row rewritten from the App record (only that row) | YES |
+| Assign designer (`assignDesigner`) | Designer / Status / OpenDate / ActualStart updated | Daily row re-synced (DESIGNER name, STATUS, OPEN DATE) | YES |
+| Change priority (`updatePriority`) | Priority updated | Daily PRIORITY re-synced | YES |
+| Start (`startTask_`) | Status In Progress, ActualStart, OpenDate if blank | Daily STATUS 'IN PROCESS', OPEN DATE set | YES |
+| Pause (`pauseTask_`) | Status Paused | Daily STATUS stays 'IN PROCESS' (Paused maps to it) | YES |
+| Resume (`resumeTask`) | Status Ready to Start | Daily STATUS goes blank until Start | YES |
+| Complete (`completeTask_`) | Status Completed, CompletedAt, CloseDate | Daily STATUS 'COMPLETE', CLOSE DATE set | YES |
+| Mark urgent (`markUrgent`) — the urgent task | Priority P1, Status Ready to Start | Daily PRIORITY + STATUS re-synced (`syncTaskOrRollback_`) | YES |
+| Mark urgent — the designer's OTHER tasks paused as a side effect | Status In Progress/Ready → Paused | **WAS NOT mirrored.** A Ready → Paused task's Daily STATUS changes blank → 'IN PROCESS'; an In Progress → Paused task's does not (both map to 'IN PROCESS') | **FIXED in this change** — best-effort mirror (`syncTaskBestEffort_`) |
+| Next-task promotion (`selectNextTaskForDesigner_`, called by complete / assign / approve) | Status Queued/Paused → Ready to Start | **WAS NOT mirrored.** A Paused → Ready task's Daily STATUS changes 'IN PROCESS' → blank; a Queued → Ready task's stays blank | **FIXED in this change** — best-effort mirror (`syncTaskBestEffort_`) |
+| Delete task (`deleteTask`) | Status 'Deleted', snapshot → Recycle_Bin | **WAS NOT touched** — the Sheet kept showing the task as active | **FIXED in this change** — '[Deleted in app] ' marker (below) |
+| Restore task (`restoreRecord` / `restoreTaskRow_`) | App row restored to its original Status, bin entry removed | Daily row re-synced (status, dates, comment) + marker stripped | YES (marker strip added in this change) |
+| Reorder queue (`reorderQueue`) | QueueOrder in App_Tasks only | None — reordering changes no Daily-mapped field, and Daily Task has no queue column | N/A (no Daily field exists) |
+| Skip | No server function or client button sets 'Skipped' | Historical Daily value only; the status map knows it | N/A (no app action exists) |
+
+### Coverage table — slot operations (Slot tab grid + App_Slots)
+
+| Operation (server function) | App effect | Sheet effect | Covered? |
+|---|---|---|---|
+| Create month (`createSlotMonth`, Super Admin) | — (no App_Slots rows: the month is grid-only by design) | Header rows + date rows 1..N appended to the Slot grid; footer rows untouched | YES (the grid IS the Sheet) |
+| Book cell (`bookSlotCell`) | App_Slots row created, Status 'Booked', canonical Website | Title written into the grid cell | YES |
+| Create slot, old style (`createSlot`, client modal) | App_Slots row created, Status 'Pending' | **NONE — the slot never occupies a grid cell** | **OPEN DECISION** (below) |
+| Approve / reject slot (`approveSlot`) | Status Approved/Rejected; approval creates the task (dual-written to Daily Task, §4) | Grid cell NOT written (the slot was never in the grid) | **OPEN DECISION** (below) |
+| Delete slot (`deleteSlot`) | Status 'Deleted', snapshot → Recycle_Bin | Grid cell cleared (best effort — a cell holding something else is left alone) | YES |
+| Restore slot (`restoreRecord` / `restoreSlotRow_`) | App row restored to its original Status | Grid cell re-filled with the title when it is empty, never overwriting | YES |
+| Edit slot | No `updateSlot` function exists | — | N/A (no such operation) |
+
+### The delete-marker design (the fix for the task-delete gap)
+
+- **On soft-delete** (`deleteTask`, RecycleBin.gs): after the App
+  Status becomes 'Deleted', `markDailyTaskDeleted_()` (Tasks.gs)
+  prepends `'[Deleted in app] '` to the task's Daily Task row
+  DESIGNER COMMENT, preserving the existing comment text after the
+  prefix. Every other Daily column is left untouched — especially
+  STATUS (the original status survives, so restore can put it back)
+  and the TK number. Marking is idempotent: an already-marked row is
+  left alone, never double-prepended.
+- **On restore** (`restoreTaskRow_`): `unmarkDailyTaskDeleted_()`
+  strips exactly one `'[Deleted in app] '` prefix from DESIGNER
+  COMMENT, then the existing re-sync rewrites the whole Daily row
+  (status, dates, comment) from the restored App record. The re-sync
+  alone would drop the prefix (the App record never held it); the
+  explicit strip makes the restore correct even if the sync path
+  changes.
+- **Row resolution** is identical to the sync path:
+  `findDailyRowForTask_()` trusts App_Tasks.SourceRow only after
+  verifying that row still holds this task's T value, otherwise it
+  scans Daily Task column A for the T value. (Extracted from
+  `syncTaskToDaily_()` so delete/restore can never resolve a
+  different row than the sync does.)
+- **Missing Daily row:** the marker is skipped and the delete still
+  completes — the audit detail records '; no Daily Task row to mark'.
+  A delete must never fail because its mirror is missing.
+- **Why no 'DELETED' in STATUS:** the Daily Task STATUS validation
+  is strict ONE_OF_LIST `IN PROCESS / SKIPPED / PENDING / COMPLETE`
+  (read live 2 Dec 2026). 'DELETED' is not an allowed value — the
+  Sheet would reject the write. DESIGNER COMMENT is the only
+  free-text column the Sheet's own format allows as a marker.
+- **Why no hard-remove of the Daily row:** deleting a Daily Task row
+  shifts every row below it up by one, which breaks SourceRow
+  pinning for ALL of them (and destroys the historical record). The
+  row stays; the marker is the deletion signal in the Sheet.
+
+### Secondary mirrors (the other two gaps this audit found)
+
+The primary record's mirror uses `syncTaskOrRollback_()` (a mirror
+failure rolls the App change back and throws). A task changed only
+as a SIDE EFFECT of another action cannot use that: the primary
+action already succeeded, and failing it because a side-effect
+mirror could not be written would report a success as a failure.
+So `syncTaskBestEffort_()` (Tasks.gs) mirrors the side-effect record
+and, on failure, audit-logs it (repairable with `repairDailySync()`)
+and swallows it. Used in exactly two places:
+
+- `selectNextTaskForDesigner_()` (Queue.gs) after promoting a task
+  to Ready to Start.
+- `markUrgent()` (Queue.gs) for each other task paused by the
+  urgent override.
+
+### Gaps / decisions left for the user (NOT implemented)
+
+1. **Old-style slots never occupy a grid cell.** `createSlot` (the
+   client modal) creates an App_Slots row only, and `approveSlot`
+   does not write the grid either — so a slot created that way is
+   invisible in the calendar until someone books its cell. Fixing it
+   means deciding: should a legacy slot request claim its grid cell
+   (date + category + website → cell) when created or approved, and
+   what happens when that cell is already filled? NOT implemented —
+   claiming a cell for a Pending request would block member bookings
+   before approval, and the category is optional, so the cell cannot
+   always be located. Needs the user's decision.
+2. **No slot edit operation exists.** There is no `updateSlot`
+   server function and no edit button in the client, so there is
+   nothing to sync. Slot editing is a new feature, not a sync fix.
+3. **`reorderQueue` has no Daily effect by design.** Daily Task has
+   no queue column and reordering changes no Daily-mapped field.
+   Adding one would be a Sheet-structure change — not done.
+4. **'Skipped' has no app action.** No server function or client
+   button sets it; it exists only as a historical Daily value and in
+   the status map. A Skip action is a new feature.
+
+### Files changed (follow-up)
+
+| File | Lines | Change |
+|---|---|---|
+| apps-script/Tasks.gs | 760 → 841 | `DELETED_MARKER_`, `findDailyRowForTask_()` (extracted from `syncTaskToDaily_`), `markDailyTaskDeleted_()`, `unmarkDailyTaskDeleted_()`, `syncTaskBestEffort_()`; header comment corrected |
+| apps-script/Queue.gs | 158 → 171 | Best-effort Daily mirror after next-task promotion and after each task paused by an urgent override; stale comment corrected |
+| apps-script/RecycleBin.gs | 288 → 306 | `deleteTask` marks the Daily row (audit records whether it was marked); `restoreTaskRow_` strips the marker before re-sync in both branches; header comment corrected |
+| apps-script/Database.gs | 215 → 216 | Header comment corrected (delete marks the Daily row) |
+| docs/DATABASE.md | 244 → 249 | Daily Task table row + soft-delete bullet corrected to the marker design |
+| tests/manual-test-checklist.md | 75 → 85 | Sync cases S1–S5 |
+| FIX_NOTES_WF2.md | 616 → 777 | This §17 |
+
+### Verification (local, 2 Dec 2026)
+
+- `node --check` passes on every changed .gs file.
+- Greps clean: no hardcoded Sheet/deployment/script IDs or emails;
+  no '12345'; no native `confirm()` / `alert()` / `prompt()` calls;
+  no `getDocumentLock()` calls.
+
+### Live-test checklist (Version 13 — needs deploy)
+
+a. **S1 — delete marks the Sheet:** create a test task with a
+   Designer Comment (e.g. 'TEST — delete marker'), delete it via
+   the app, read its Daily Task row: STATUS is unchanged (e.g. 'IN
+   PROCESS'), DESIGNER COMMENT starts `'[Deleted in app] TEST —
+   delete marker'`; App_Tasks Status is 'Deleted'; Recycle_Bin holds
+   the snapshot with the ORIGINAL comment (no marker in the
+   snapshot).
+b. **S2 — restore strips it:** restore the task from the Recycle
+   Bin, read the Daily row again: DESIGNER COMMENT is back to
+   'TEST — delete marker' (no prefix), STATUS is back to the
+   original, all values match the pre-delete state.
+c. **S3 — paused promotion mirrors:** give a designer a Paused task
+   (pause their In Progress task), then complete their other In
+   Progress task (or assign a new one and complete it) so the Paused
+   task is promoted to Ready to Start; read its Daily row: STATUS
+   changed from 'IN PROCESS' to blank.
+d. **S4 — urgent pause mirrors:** designer has a Ready to Start
+   task; mark another of their Queued tasks urgent — the Ready task
+   becomes Paused; read its Daily row: STATUS changed from blank to
+   'IN PROCESS'.
+e. **S5 — slot delete/restore still mirrors the grid:** book a test
+   cell, delete the slot via the app (grid cell clears), restore it
+   (cell re-fills with the title).
+Then soft-delete the test task + test slot via the app and verify
+the Dashboard is back to the 1,344 baseline.

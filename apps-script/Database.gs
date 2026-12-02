@@ -30,9 +30,10 @@
  * task create/update ALSO mirrors its row into Daily Task in the exact
  * 11-column format (dual-write, Tasks.gs syncTaskToDaily_()) — the
  * user's 'backup' is this live Sheet sync, so the Sheet stays usable
- * if the app goes off. Soft delete never touches the Daily Task row;
- * restore re-syncs it. Historical rows are only ever touched through
- * their own task's sync, never in bulk.
+ * if the app goes off. Soft delete marks the Daily Task row
+ * ('[Deleted in app] ' prepended to DESIGNER COMMENT, STATUS
+ * preserved); restore strips the marker and re-syncs it. Historical
+ * rows are only ever touched through their own task's sync, never in bulk.
  *
  * Concurrency: every write goes through withSheetLock_() (LockService
  * SCRIPT lock, 30 s — a standalone Apps Script project has no document,

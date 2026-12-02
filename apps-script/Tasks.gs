@@ -25,9 +25,15 @@
  * number in the Daily Task sequence (read at runtime, never hardcoded)
  * and App_Tasks.TaskID uses the SAME number — no more T- prefix for
  * new tasks. App_Tasks.SourceRow records the Daily Task row number;
- * updates write ONLY that row. Soft delete never touches the Daily
- * Task row (the old Sheet has no deleted marker; the Recycle Bin is
- * the record); restore re-syncs it (RecycleBin.gs).
+ * updates write ONLY that row. Soft delete MARKS the Daily Task row:
+ * '[Deleted in app] ' is prepended to DESIGNER COMMENT (STATUS and
+ * every other column are left untouched, so the original status
+ * survives for restore); restore strips the prefix and re-syncs the
+ * row (RecycleBin.gs). The Daily row itself is never removed —
+ * deleting a row would shift every row below it and break SourceRow
+ * pinning for all of them. 'DELETED' is never written to STATUS (the
+ * Daily Task validation list is IN PROCESS/SKIPPED/PENDING/COMPLETE
+ * only — see FIX_NOTES_WF2.md §17).
  * Status map App_Tasks -> Daily Task: In Progress -> 'IN PROCESS',
  * Completed -> 'COMPLETE', Queued -> '' (blank), Ready to Start -> ''
  * (blank, not started yet), Paused -> 'IN PROCESS', Skipped -> 'SKIPPED'.
@@ -440,6 +446,87 @@ function appStatusToDaily_(status) {
   return map[status] || '';
 }
 
+/** Marker prepended to a Daily Task row's DESIGNER COMMENT when its
+ * task is soft-deleted in the app (see §17). The Daily Task STATUS
+ * validation list (IN PROCESS/SKIPPED/PENDING/COMPLETE) has no
+ * 'DELETED' value, so the comment — the only free-text column — is
+ * the marker the Sheet's own format allows. The original STATUS is
+ * preserved for restore. The row itself is NEVER removed: deleting a
+ * Daily row would shift every row below it and break SourceRow
+ * pinning for all of them. */
+var DELETED_MARKER_ = '[Deleted in app] ';
+
+/** Daily Task row for an App_Tasks record: App_Tasks.SourceRow, but
+ * only after verifying that row still holds this task's T value;
+ * otherwise the row is found by scanning column A for the T value.
+ * Returns the row number, or 0 when no Daily row exists for the task.
+ * (Extracted from syncTaskToDaily_ so the delete/restore mirrors use
+ * exactly the same row resolution.) */
+function findDailyRowForTask_(book, rec) {
+  if (rec.sourceRow) {
+    var sheet = getSheetOrThrow_(book, 'Daily Task');
+    var t = sheet.getRange(Number(rec.sourceRow), 1).getDisplayValue();
+    if (String(t).trim() === String(rec.id).trim()) return Number(rec.sourceRow);
+  }
+  return findDailyTaskRow_(book, rec.id);
+}
+
+/** Prepend the deleted marker to the Daily row's DESIGNER COMMENT
+ * (delete mirror). Preserves the existing comment after the prefix;
+ * an already-marked row is left alone (idempotent — never
+ * double-prepended). Returns true when a Daily row was found
+ * (marked or already marked), false when there is no Daily row to
+ * mark — the caller logs a note and never fails the delete. */
+function markDailyTaskDeleted_(book, rec) {
+  var row = findDailyRowForTask_(book, rec);
+  if (!row) return false;
+  var sheet = getSheetOrThrow_(book, 'Daily Task');
+  var headings = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getDisplayValues()[0];
+  var col = headings.indexOf('DESIGNER COMMENT') + 1;
+  if (col < 1) return false;
+  var current = sheet.getRange(row, col).getDisplayValue();
+  if (String(current || '').indexOf(DELETED_MARKER_) === 0) return true;
+  sheet.getRange(row, col).setValue(DELETED_MARKER_ + String(current || ''));
+  return true;
+}
+
+/** Strip exactly one deleted marker from the Daily row's DESIGNER
+ * COMMENT (restore mirror). The full re-sync that follows a restore
+ * rewrites the comment from the App record anyway (the App record
+ * never held the prefix), so this is belt-and-braces: the prefix is
+ * gone even if the sync path changes. Returns true when a Daily row
+ * was found, false when there is none. */
+function unmarkDailyTaskDeleted_(book, rec) {
+  var row = findDailyRowForTask_(book, rec);
+  if (!row) return false;
+  var sheet = getSheetOrThrow_(book, 'Daily Task');
+  var headings = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getDisplayValues()[0];
+  var col = headings.indexOf('DESIGNER COMMENT') + 1;
+  if (col < 1) return false;
+  var current = sheet.getRange(row, col).getDisplayValue();
+  if (String(current || '').indexOf(DELETED_MARKER_) === 0) {
+    sheet.getRange(row, col).setValue(String(current).slice(DELETED_MARKER_.length));
+  }
+  return true;
+}
+
+/** Mirror one App_Tasks record to Daily Task WITHOUT ever failing the
+ * caller's operation. Used for SECONDARY mirrors — a task promoted
+ * or paused as a side effect of another action (Queue.gs). A failure
+ * is audit-logged (repairable with repairDailySync()) and swallowed:
+ * the primary action already succeeded and must not be reported as
+ * failed because a side-effect mirror could not be written. The
+ * primary record's own mirror still uses syncTaskOrRollback_(). */
+function syncTaskBestEffort_(book, rec, context) {
+  try {
+    var fresh = findAppTask_(book, rec.id) || rec;
+    syncTaskToDaily_(book, fresh);
+  } catch (e) {
+    logAudit_('Daily Task sync failed (' + context + ')', rec.id,
+      e.message + ' — repair with repairDailySync().');
+  }
+}
+
 /** Users.Name for an email (Daily Task holds names, never emails).
  * An input that is already a name (no '@', e.g. a historical value)
  * passes through unchanged; an unknown email falls back to itself. */
@@ -525,13 +612,7 @@ function appTaskToDailyFields_(book, rec) {
  * Writes ONLY that task's row — never a bulk rewrite.
  */
 function syncTaskToDaily_(book, rec) {
-  var row = 0;
-  if (rec.sourceRow) {
-    var sheet = getSheetOrThrow_(book, 'Daily Task');
-    var t = sheet.getRange(Number(rec.sourceRow), 1).getDisplayValue();
-    if (String(t).trim() === String(rec.id).trim()) row = Number(rec.sourceRow);
-  }
-  if (!row) row = findDailyTaskRow_(book, rec.id);
+  var row = findDailyRowForTask_(book, rec);
   if (!row) {
     row = appendDailyTaskRow_(book, appTaskToDailyFields_(book, rec));
     setCell_(getSheetOrThrow_(book, 'App_Tasks'), rec._row, 'SourceRow', row);
