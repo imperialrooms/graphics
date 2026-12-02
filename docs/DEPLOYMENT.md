@@ -241,3 +241,80 @@ including Super Admin.
   existing row. App load time is not regressed.
 - Dashboard counts are unchanged (1,344 baseline) and no historical
   Daily Task / Slot row was edited except through its own task/cell.
+
+## 9. Tomorrow's slot reminder — ~17:30 PKT (Workflow v2 follow-up, 2 Dec 2026)
+
+The person whose slot is **tomorrow** must add the task **today**.
+At ~17:30 PKT every day, the trigger function
+`runTomorrowSlotReminder()` (Notifications.gs) notifies each
+tomorrow-slot booker in-app: *"Reminder: tomorrow (Wednesday, Dec 3)
+your slot 'Blog Posts — MLB' is due… Add the task today so the
+designer can start it tomorrow. [S-1234]"*.
+
+- **Who is reminded:** the slot's Owner (the booker) only. The
+  designer is NOT reminded here — the designer is notified when the
+  task is created, which is the existing flow.
+- **Skipped:** a slot whose task is already added (an App_Tasks row
+  links its SlotID), and any slot already reminded today (one
+  reminder per slot per day — the function re-run sends nothing new).
+- **Sundays:** no slots, no reminder. If tomorrow is a Sunday the
+  function logs 'tomorrow is Sunday' and sends nothing.
+- **Legacy grid cells:** a non-empty cell in tomorrow's grid row with
+  no App_Slots row (booked in the Sheet before the app, so no booker
+  is known) is collected into ONE summary notification to all Super
+  Admins, listing date, category, site label and cell text.
+- **Delivery:** the in-app notification centre (bell + sound when
+  the app is open; a desktop alert only when the tab is open and the
+  browser allows it). **A closed browser gets nothing** — there is no
+  push service, email or Teams, and none is added here. The reminder
+  is visible the next time the user opens the app, and it is also
+  written to Activity_Log (`Tomorrow-slot reminder sent`,
+  `notified=… skipped=… adminNotified=…`).
+- **Permission:** the function is trigger/editor-only and is gated
+  on `notification.remind` (Super Admin + Admin). It is NOT listed
+  in Scripts.html — and that alone would not be a gate, because
+  `google.script.run` can call any global function, so the gate is
+  what actually keeps it out of the client.
+
+### The exact-minute limitation — read this before promising 17:30
+
+Apps Script time-driven triggers fire **sometime inside a one-hour
+window** chosen by Google; an exact 17:30 is NOT possible. The
+trigger below is a Day timer 17:00–18:00, so the reminder lands
+between 17:00 and 18:00 PKT — "around 5:30 PM", not exactly 5:30 PM.
+Do not tell the team it will arrive at 17:30 sharp. The notification
+text itself carries the full date and slot, so the exact minute does
+not change what the user must do.
+
+### Trigger configuration (manual — no trigger is created by code)
+
+Create it in the Apps Script editor under the **authorised company
+account** (the account that owns the deployment), Triggers → Add
+Trigger — the same account as the backup triggers (§7), because the
+trigger owner is the account the reminder runs as, and it must hold
+`notification.remind`. A trigger installed under any other account
+fails closed (the failure is logged to Activity_Log and the function
+returns `{ok: false, error: 'Access denied.'}`).
+
+| Function | Schedule (Asia/Karachi) | Notes |
+|---|---|---|
+| `runTomorrowSlotReminder` | Daily, Day timer 17:00–18:00 | ~17:30 PKT. In-app reminder to tomorrow's slot bookers. |
+
+### How to test (no trigger needed)
+
+1. Book a test slot for **tomorrow** (any empty grid cell, via the
+   app — Status 'Booked', Owner = the signed-in user).
+2. In the editor, Run → `runTomorrowSlotReminder` (as the Super
+   Admin). Check the execution log: `{ok: true, notified: 1, …}`.
+3. Open the app as the booker: the notification centre shows the
+   reminder with tomorrow's weekday + date, the slot's category,
+   website and title, and the `[S-…]` marker.
+4. Run the function again from the editor: `notified: 0` and no
+   duplicate notification appears (dedupe).
+5. Create the task for that slot, run the function again: still no
+   reminder (task already added).
+6. If tomorrow's grid row has a legacy cell (non-empty, no booking
+   on file), the Super Admins get ONE summary notification; if there
+   is no such cell, no admin message is sent.
+7. Clean up: soft-delete the test task and test slot via the app,
+   and verify the Dashboard is back to the 1,344 baseline.

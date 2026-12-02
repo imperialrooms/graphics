@@ -488,3 +488,129 @@ Designers, names match the Y list).
   → the 'MB' cell clears.
 - Website filter 'YSB' shows historical Yorkshire tasks stored as
   'YB' alongside new ones stored as 'YSB'.
+
+## 16. Tomorrow's slot reminder — ~17:30 PKT (2 Dec 2026, follow-up)
+
+The user: the person whose slot is tomorrow must add the task TODAY,
+and at 5:30 PM Pakistan time today they must be shown a notification
+so that while working they immediately know "I have to add this task
+now".
+
+### Design (implemented)
+
+- New GLOBAL server function `runTomorrowSlotReminder()` in
+  Notifications.gs — global so it can run from the editor for
+  testing and be the trigger's function. It never throws uncaught:
+  any failure is logged to Activity_Log and the function returns
+  `{ok: false, …, error}`.
+- **Dates in Asia/Karachi:** today = `todayPk_()` ('yyyy-MM-dd');
+  tomorrow = today + 1 calendar day, built at noon so a
+  script-timezone offset can never shift the date when it is
+  formatted back to Asia/Karachi. Both are formatted with
+  `Utilities.formatDate(…, 'Asia/Karachi', …)`.
+- **Sunday rule:** if tomorrow is a Sunday, the function logs
+  'tomorrow is Sunday — no slots' and returns with no notifications
+  (`{ok: true, notified: 0, …, note: 'tomorrow is Sunday'}`).
+  Sundays are holidays; booking refuses them.
+- **Who is reminded:** App_Slots rows with Date == tomorrow (ISO
+  yyyy-MM-dd, as stored by `bookSlotCell`) and Status 'Booked'. The
+  recipient is the slot's Owner (the booker) only — NOT the designer
+  (the designer is notified when the task is created, the existing
+  flow). The notification goes through the existing `notifyUser_()`
+  path, so it lands in the Notifications tab in the exact live
+  6-column order (NotificationID, RecipientEmail, Text, TaskID,
+  Time, Read) and appears in the centre with bell + sound.
+- **Text:** `Reminder: tomorrow (Wednesday, Dec 3) your slot "Blog
+  Posts — MLB" is due: "Holiday sale banners - IR". Add the task
+  today so the designer can start it tomorrow. [S-1234]` — the slot's
+  Title, Category, canonical Website, weekday + date, and the
+  SlotID marker `[S-…]` (the marker is what dedupe matches on).
+- **Skip if the task is already added:** a non-deleted App_Tasks row
+  with SlotID == the slot's SlotID means the task exists — no
+  reminder.
+- **Dedupe:** one reminder per slot per day. Before notifying, the
+  function reads the Notifications tab and skips the slot when a row
+  already exists today for the same recipient whose Text contains
+  the same `[S-…]` marker (Time starts with today's PKT date).
+- **Legacy grid cells:** tomorrow's grid row is read with
+  `readSlotGrid_()`; every non-empty cell with NO matching
+  App_Slots row (matched the same way `getSlotCalendar()` does:
+  Date + Title + Category, non-deleted) is collected. If any exist,
+  ONE summary notification goes to all Super Admins via the existing
+  `notifySuperAdmins_()` helper (Backup.gs), listing the date and
+  each cell as `category / site — cell text`. If none, no admin
+  message is sent.
+- **Lock:** the whole read + notify sequence runs inside
+  `withSheetLock_()` (script lock — never `getDocumentLock()`).
+  The function returns `{ok, notified, skipped, adminNotified}` and
+  writes an Activity_Log row (`Tomorrow-slot reminder sent`,
+  `notified=… skipped=… adminNotified=… legacyCells=…`).
+- **Trigger (NOT created by this change):** function
+  `runTomorrowSlotReminder`, time-driven, daily, Day timer
+  17:00–18:00, timezone Asia/Karachi, installed under the owner's
+  account — same as the backup triggers (docs/DEPLOYMENT.md §9).
+  **An exact 17:30 is NOT possible:** Apps Script day timers fire
+  sometime inside the chosen hour, so the reminder lands between
+  17:00 and 18:00 PKT. Say "around 5:30 PM", never "at 17:30 sharp".
+
+### Delivery limits (honest)
+
+The in-app notification centre is the delivery channel: bell + sound
+when the app is open; a desktop alert only if the tab is open and
+the browser permission allows it. **A closed browser gets nothing**
+— there is no push service, no email, no Teams, and none is added
+here. The reminder stays in the centre (and in Activity_Log) and is
+visible the next time the user opens the app.
+
+### Permission gate (a correction to the first design)
+
+The brief said the function is trigger/editor-only and must not be
+callable from the client, "so do not expose it in Scripts.html".
+That alone is NOT a gate: `google.script.run` can call any global
+function in the project, whether or not the HTML mentions it — the
+codebase's own invariant is that every public server function gates
+itself (Auth.gs). So `runTomorrowSlotReminder()` ALSO calls
+`requirePermission_('notification.remind')`, a new permission in
+Permissions.gs (`ALL_PERMISSIONS` + Admin role; Super Admin gets it
+via `ALL_PERMISSIONS`). The gate passes for the trigger owner and
+for a manual editor run by an admin, and fails closed for anyone
+else. The live Permissions tab (75 rows, Task C) does not drive the
+gate — code resolves built-in roles from `ROLE_PERMISSIONS` — so no
+Sheet change is needed for the gate to work; the admin may add a
+`notification.remind` row to the tab when it is next edited, for the
+record. It is still NOT listed in Scripts.html.
+
+### Files changed (follow-up)
+
+| File | Lines | Change |
+|---|---|---|
+| apps-script/Notifications.gs | 87 → 224 | `runTomorrowSlotReminder()` + `tomorrowSlotReminder_()` + `tomorrowLegacyCells_()` |
+| apps-script/Permissions.gs | 110 → 117 | `notification.remind` permission (Super Admin + Admin) |
+| docs/DEPLOYMENT.md | 243 → 320 | New §9: reminder trigger setup, exact-minute limitation, manual test |
+| tests/manual-test-checklist.md | 65 → 75 | Reminder cases R1–R5 |
+| FIX_NOTES_WF2.md | 490 → 616 | This §16 |
+
+### Verification (local, 2 Dec 2026)
+
+- `node --check` passes on every changed .gs file.
+- Greps clean: no hardcoded Sheet/deployment/script IDs or emails;
+  no '12345'; no native `confirm()` / `alert()` / `prompt()` calls;
+  no `getDocumentLock()` calls; no `runTomorrowSlotReminder` in
+  Scripts.html (no client exposure).
+
+### Live-test checklist (Version 12+ — needs deploy, then a manual run)
+
+a. **Book a test slot for tomorrow**, run
+   `runTomorrowSlotReminder()` manually from the editor, verify the
+   booker gets the notification with the right date/title/SlotID.
+b. **Run it again**, verify NO duplicate notification.
+c. **Create the task for that slot**, run it again, verify NO
+   reminder.
+d. **Verify a legacy grid cell for tomorrow** (if any) produces the
+   Super Admin summary only.
+e. **Sunday check (when tomorrow is a Sunday):** run it, verify the
+   log says 'tomorrow is Sunday' and nothing is sent.
+Then soft-delete the test task + test slot via the app and verify
+the Dashboard is back to the 1,344 baseline. The daily trigger
+itself is created by the deploy task (docs/DEPLOYMENT.md §9) — it
+was NOT created by this change.

@@ -57,6 +57,16 @@ labelled `TEST — <date> — delete after verification` and removed afterwards.
 | D2 | Remove / demote the only Super Admin | Refused, same message | |
 | D3 | Add a second Super Admin, then disable the first | Allowed, and audited | |
 
+## Tomorrow's slot reminder (~17:30 PKT)
+
+| # | Case | Expected | Actual |
+|---|------|----------|--------|
+| R1 | Book a test slot for tomorrow; run `runTomorrowSlotReminder()` manually from the editor | Booker gets one notification with tomorrow's weekday + date, slot category/website/title, and the `[S-…]` marker; execution log `{ok: true, notified: 1, …}` | |
+| R2 | Run the function again | `notified: 0`; no duplicate notification in the centre | |
+| R3 | Create the task for that slot; run the function again | No reminder (task already added) | |
+| R4 | Legacy grid cell for tomorrow (non-empty, no App_Slots row) | Super Admins get ONE summary listing date/category/site/cell text; no direct reminder to anyone | |
+| R5 | Tomorrow is a Sunday | Log says 'tomorrow is Sunday'; no notification sent | |
+
 ## After testing
 
 - [ ] All `TEST —` records removed from App_Tasks / App_Slots / Daily Task.

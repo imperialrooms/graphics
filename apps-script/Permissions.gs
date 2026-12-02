@@ -8,7 +8,9 @@
  * UI can reuse the same menus:
  *   slot.view, slot.create, slot.book, slot.approve, task.view, task.create,
  *   task.assign, task.priority, task.start, task.complete, task.urgent,
- *   report.view, user.manage, audit.view, trash.restore, backup.export
+ *   report.view, user.manage, audit.view, trash.restore, backup.export,
+ *   notification.remind (Super Admin + Admin only — the ~17:30 PKT
+ *   tomorrow-slot reminder trigger; see Notifications.gs)
  * plus, in production: slot.edit.own, slot.edit.all, task.edit.own,
  * task.edit.all, slot.delete, task.delete, report.export, user.create,
  * user.edit, user.disable, user.remove, permission.manage, settings.edit.
@@ -29,7 +31,7 @@ var ALL_PERMISSIONS = [
   'task.start', 'task.complete', 'task.urgent', 'task.delete',
   'report.view', 'report.export', 'user.manage', 'user.create', 'user.edit',
   'user.disable', 'user.remove', 'permission.manage', 'settings.edit',
-  'audit.view', 'trash.restore', 'backup.export'
+  'audit.view', 'trash.restore', 'backup.export', 'notification.remind'
 ];
 
 var ROLE_PERMISSIONS = {
@@ -43,7 +45,8 @@ var ROLE_PERMISSIONS = {
     'task.view', 'task.create', 'task.edit.all', 'task.assign', 'task.priority',
     'task.start', 'task.complete', 'task.urgent', 'task.delete', 'report.view', 'report.export',
     'user.manage', 'user.create', 'user.edit', 'user.disable', 'user.remove',
-    'permission.manage', 'settings.edit', 'audit.view', 'trash.restore', 'backup.export'],
+    'permission.manage', 'settings.edit', 'audit.view', 'trash.restore', 'backup.export',
+    'notification.remind'],
   'Manager': ['slot.view', 'slot.book', 'slot.edit.all', 'slot.approve',
     'task.view', 'task.create', 'task.edit.all', 'task.assign', 'task.priority',
     'task.start', 'task.complete', 'task.urgent', 'report.view', 'report.export', 'audit.view'],

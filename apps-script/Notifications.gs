@@ -85,3 +85,140 @@ function markNotificationsRead() {
     return { ok: true };
   });
 }
+
+/* ------------------------------------------------------------------ */
+/* Tomorrow's slot reminder (Workflow v2 follow-up, 2 Dec 2026).      */
+/*                                                                     */
+/* The person whose slot is TOMORROW must add the task TODAY. A daily */
+/* time-driven trigger runs runTomorrowSlotReminder() at ~17:30 PKT    */
+/* (Day timer 17:00–18:00 — Apps Script cannot fire at an exact       */
+/* minute; see docs/DEPLOYMENT.md §9). It notifies each tomorrow-slot */
+/* booker in-app, skips slots whose task is already added, dedupes    */
+/* one reminder per slot per day, and sends ONE summary to Super      */
+/* Admins for legacy grid cells with no booking on file. Sundays      */
+/* have no slots, so no reminder is sent.                             */
+/*                                                                     */
+/* Delivery is the in-app notification centre (bell + sound when the  */
+/* app is open; a desktop alert only when the tab is open and the     */
+/* browser allows it). A closed browser gets nothing — there is no    */
+/* push service, email or Teams here, and none is added.              */
+/*                                                                     */
+/* Trigger/editor-only: the function is NOT listed in Scripts.html,   */
+/* and it is ALSO gated on permission 'notification.remind' (Super    */
+/* Admin + Admin) — hiding it from the client alone is not a gate,    */
+/* because google.script.run can call any global function. The gate   */
+/* passes for the trigger owner and for a manual editor run by an     */
+/* admin, and fails closed for anyone else.                            */
+/* ------------------------------------------------------------------ */
+
+/** Trigger entry point: remind tomorrow's slot bookers to add the task today. Never throws. */
+function runTomorrowSlotReminder() {
+  try {
+    requirePermission_('notification.remind');
+    return withSheetLock_(function () {
+      return tomorrowSlotReminder_();
+    });
+  } catch (e) {
+    var msg = String(e && e.message || e);
+    try { logAudit_('Tomorrow-slot reminder failed', '', msg); } catch (e2) { /* never throw */ }
+    return { ok: false, notified: 0, skipped: 0, adminNotified: false, error: msg };
+  }
+}
+
+/** Core reminder logic, run inside the sheet lock. Never throws for a single bad row. */
+function tomorrowSlotReminder_() {
+  var todayIso = todayPk_(); // 'yyyy-MM-dd', Asia/Karachi
+  // Tomorrow, computed from the PKT date string (not the server clock,
+  // which may be in another timezone): today + 1 calendar day. Built
+  // at noon so a script-timezone offset of a few hours can never shift
+  // the date when it is formatted back to Asia/Karachi.
+  var parts = todayIso.split('-');
+  var tomorrowDate = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]) + 1, 12);
+  var tomorrowIso = Utilities.formatDate(tomorrowDate, 'Asia/Karachi', 'yyyy-MM-dd');
+  var tomorrowLabel = Utilities.formatDate(tomorrowDate, 'Asia/Karachi', 'EEEE, MMM d');
+  if (Utilities.formatDate(tomorrowDate, 'Asia/Karachi', 'EEEE') === 'Sunday') {
+    logAudit_('Tomorrow-slot reminder skipped', tomorrowIso, 'tomorrow is Sunday — no slots');
+    return { ok: true, notified: 0, skipped: 0, adminNotified: false, note: 'tomorrow is Sunday' };
+  }
+  var book = openBook_();
+  var tomorrowSlots = readTab_(book, 'App_Slots').filter(function (s) {
+    return String(s.Date || '') === tomorrowIso && String(s.Status || '') === 'Booked';
+  });
+  var tasks = readTab_(book, 'App_Tasks');
+  var notifications = readTab_(book, 'Notifications');
+  var notified = 0, skipped = 0;
+  tomorrowSlots.forEach(function (slot) {
+    var slotId = String(slot.SlotID || '');
+    var owner = String(slot.Owner || '').trim();
+    if (!owner) { skipped++; return; }
+    // Skip: the task is already added for this slot.
+    var hasTask = tasks.some(function (t) {
+      return String(t.SlotID || '') === slotId && String(t.Status || '') !== 'Deleted';
+    });
+    if (hasTask) { skipped++; return; }
+    // Dedupe: a reminder for this slot was already sent today. The
+    // SlotID marker '[S-…]' is a stable part of the reminder text and
+    // Time is stamped 'yyyy-MM-dd HH:mm:ss' in Asia/Karachi, so the
+    // check is (same recipient + same marker + Time starts with today).
+    var already = notifications.some(function (n) {
+      return String(n.RecipientEmail || '').toLowerCase() === owner.toLowerCase() &&
+        String(n.Text || '').indexOf('[' + slotId + ']') !== -1 &&
+        String(n.Time || '').indexOf(todayIso) === 0;
+    });
+    if (already) { skipped++; return; }
+    var text = 'Reminder: tomorrow (' + tomorrowLabel + ') your slot "' +
+      (slot.Category || 'Slot') + ' — ' + (slot.Website || '') + '" is due: "' +
+      (slot.Title || '') + '". Add the task today so the designer can start it tomorrow. [' + slotId + ']';
+    notifyUser_(owner, text, slotId);
+    notified++;
+  });
+  // Legacy grid cells for tomorrow with no App_Slots row: no booker is
+  // known, so one summary goes to all Super Admins instead.
+  var legacy = tomorrowLegacyCells_(book, tomorrowIso);
+  var adminNotified = false;
+  if (legacy.length) {
+    var summary = 'Tomorrow (' + tomorrowLabel + ') has ' + legacy.length +
+      ' slot(s) in the calendar with no booking on file: ' +
+      legacy.map(function (c) { return c.category + ' / ' + c.site + ' — ' + c.value; }).join('; ') +
+      '. No booker is known, so no one was reminded directly.';
+    notifySuperAdmins_(summary, '');
+    adminNotified = true;
+  }
+  logAudit_('Tomorrow-slot reminder sent', tomorrowIso,
+    'notified=' + notified + ' skipped=' + skipped + ' adminNotified=' + adminNotified +
+    ' legacyCells=' + legacy.length);
+  return { ok: true, notified: notified, skipped: skipped, adminNotified: adminNotified };
+}
+
+/** Non-empty grid cells for a date that have NO matching App_Slots row
+ * (legacy cells — booked in the Sheet before the app, so no booker is
+ * known). Matches cells the same way getSlotCalendar() does
+ * (Date + Title + Category); a cell claimed by a non-deleted
+ * App_Slots row is not legacy. Returns [{category, site, value}]. */
+function tomorrowLegacyCells_(book, dateIso) {
+  var m = String(dateIso || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return [];
+  var grid = readSlotGrid_(book);
+  var block = null;
+  grid.blocks.forEach(function (b) { if (b.monthAbbr === monthAbbr_(Number(m[2]))) block = b; });
+  if (!block) return [];
+  var dayNum = Number(m[3]);
+  var dayRow = null;
+  block.rows.forEach(function (r) {
+    if (parseInt(r.dateText.split(' ')[0], 10) === dayNum) dayRow = r;
+  });
+  if (!dayRow) return [];
+  var appSlots = [];
+  try { appSlots = readTab_(book, 'App_Slots'); } catch (e) { /* App_Slots created in Task C. */ }
+  var legacy = [];
+  slotGridColumns_().forEach(function (def) {
+    var value = dayRow.cells[def.col] || '';
+    if (!String(value).trim()) return;
+    var matched = appSlots.some(function (s) {
+      return String(s.Date || '') === dateIso && String(s.Title || '') === String(value) &&
+        String(s.Category || '') === def.category && String(s.Status || '') !== 'Deleted';
+    });
+    if (!matched) legacy.push({ category: def.category, site: def.site, value: String(value) });
+  });
+  return legacy;
+}
