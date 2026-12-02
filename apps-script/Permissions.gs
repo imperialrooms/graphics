@@ -87,7 +87,11 @@ function saveRole(roleName, permissions) {
     var rows = readTab_(book, 'Roles');
     for (var i = 0; i < rows.length; i++) {
       if (String(rows[i].Role || '').trim() === roleName) {
-        sheet.getRange(rows[i]._row, 2).setValue(clean.join(', '));
+        // Write by heading, not by column position: the Roles tab headings
+        // are Role, Permissions, UpdatedAt (docs/DATABASE.md). setCell_
+        // throws 'Column not found: Permissions' if the tab was created
+        // with different headings, instead of writing into the wrong column.
+        setCell_(sheet, rows[i]._row, 'Permissions', clean.join(', '));
         logAudit_('Role updated', roleName, '');
         return { ok: true };
       }

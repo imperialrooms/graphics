@@ -20,6 +20,9 @@
 var PRIORITY_ORDER = { 'P1': 1, 'P2': 2, 'P3': 3, 'P4': 4 };
 
 function queueComparator_(a, b) {
+  // A manager reorder (QueueOrder > 0, see reorderQueue) wins over
+  // date/priority; tasks without an explicit order keep the default order.
+  if ((a.queueOrder || 0) !== (b.queueOrder || 0)) return (a.queueOrder || 0) - (b.queueOrder || 0);
   var byDate = String(a.date || '').localeCompare(String(b.date || ''));
   if (byDate) return byDate;
   var byPriority = (PRIORITY_ORDER[a.priority] || 9) - (PRIORITY_ORDER[b.priority] || 9);
@@ -88,12 +91,20 @@ function reorderQueue(designerEmail, orderedTaskIds) {
     var book = openBook_();
     var sheet = getSheetOrThrow_(book, 'App_Tasks');
     var rows = readTab_(book, 'App_Tasks');
-    // Reordering is recorded as an explicit queue position, not by
-    // rewriting dates or priorities: the first task in the list keeps
-    // its date, later tasks are ordered by the QueueOrder column the
-    // UI sorts on after date/priority. This preserves history.
+    // Reordering is recorded as an explicit queue position (QueueOrder),
+    // not by rewriting dates or priorities. This preserves history.
+    // QueueOrder is an explicit column in App_Tasks in the original design
+    // (docs/DATABASE.md), but the migrated 23-col Sheet has no QueueOrder
+    // column. Write it only when the column exists; otherwise fail closed
+    // with a clear message instead of silently dropping the reorder or
+    // rewriting dates/priorities. The administrator adds a QueueOrder
+    // column (after UpdatedBy) to enable this.
+    var headings = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getDisplayValues()[0];
+    if (headings.indexOf('QueueOrder') === -1) {
+      throw new Error('QueueOrder column is not present in App_Tasks. Ask the administrator to add a QueueOrder column (after UpdatedBy) before reordering a queue.');
+    }
     orderedTaskIds.forEach(function (id, index) {
-      var rec = rows.filter(function (r) { return String(r.TaskId) === String(id); })[0];
+      var rec = rows.filter(function (r) { return String(r.TaskID) === String(id); })[0];
       if (!rec) throw new Error('Task not found: ' + id);
       if (rec.Designer !== designerEmail) throw new Error('Task ' + id + ' is not in this designer queue.');
       setCell_(sheet, rec._row, 'QueueOrder', index + 1);
@@ -120,15 +131,15 @@ function markUrgent(taskId, expectedVersion) {
     var sheet = getSheetOrThrow_(book, 'App_Tasks');
     var rows = readTab_(book, 'App_Tasks');
     rows.forEach(function (r) {
-      if (r.Designer === rec.designer && r.TaskId !== rec.id &&
+      if (r.Designer === rec.designer && r.TaskID !== rec.id &&
           (r.Status === 'In Progress' || r.Status === 'Ready to Start')) {
         var other = normaliseTask_(r);
         stopElapsed_(sheet, other);
         setCell_(sheet, r._row, 'Status', 'Paused');
         bumpVersion_(sheet, r._row, other.version);
-        logAudit_('Paused for urgent task', r.TaskId, 'urgent=' + rec.id);
-        notifyUser_(r.Owner, 'Task paused: ' + r.Title, r.TaskId);
-        notifyUser_(r.Designer, 'Task paused: ' + r.Title, r.TaskId);
+        logAudit_('Paused for urgent task', r.TaskID, 'urgent=' + rec.id);
+        notifyUser_(r.Owner, 'Task paused: ' + r.Title, r.TaskID);
+        notifyUser_(r.Designer, 'Task paused: ' + r.Title, r.TaskID);
       }
     });
     setCell_(sheet, rec._row, 'Priority', 'P1');

@@ -4,9 +4,9 @@
  * Rules: manager approval is required for slot confirmation; there is no
  * fixed slot capacity; the manager manually assigns the designer.
  * A slot id (S-001…) and its task id (T-001…) are different unique ids,
- * linked by App_Tasks.SlotId. Approving a slot creates exactly one task
+ * linked by App_Tasks.SlotID. Approving a slot creates exactly one task
  * (duplicate activation is prevented by checking for an existing task
- * with that SlotId before creating).
+ * with that SlotID before creating).
  */
 
 function createSlot(input) {
@@ -34,7 +34,7 @@ function approveSlot(slotId, approve, expectedVersion) {
     var book = openBook_();
     var rows = readTab_(book, 'App_Slots');
     var rec = null;
-    rows.forEach(function (r) { if (String(r.SlotId) === String(slotId)) rec = r; });
+    rows.forEach(function (r) { if (String(r.SlotID) === String(slotId)) rec = r; });
     if (!rec) throw new Error('Slot not found.');
     if (rec.Status !== 'Pending') throw new Error('Only a Pending slot can be decided.');
     if (!hasWebsiteAccess_(user, rec.Website, 'slot.approve')) throw new Error('Access denied.');
@@ -48,13 +48,18 @@ function approveSlot(slotId, approve, expectedVersion) {
     if (!approve) return { ok: true, status: status };
     // Duplicate-activation guard: one task per slot, ever.
     var existing = readTab_(book, 'App_Tasks').filter(function (t) {
-      return String(t.SlotId || '') === String(slotId);
+      return String(t.SlotID || '') === String(slotId);
     });
     if (existing.length) throw new Error('A task already exists for this slot.');
     var taskId = nextId_(book, 'App_Tasks', 'T-');
-    appendRow_(book, 'App_Tasks', [taskId, rec.Title, rec.Instructions, rec.Owner,
-      rec.Website, rec.Category, rec.Date, rec.Priority, rec.Designer || '',
-      'Queued', '', '', slotId, 0, 1, nowPk_(), user.email]);
+    // 23-col App_Tasks layout (Task C): SlotID is this slot, ScheduledDate
+    // is the slot Date, historical fields stay blank for a new task.
+    appendRow_(book, 'App_Tasks', [taskId, rec.Title, rec.Instructions,
+      rec.Website, rec.Category, slotId, rec.Date, rec.Priority,
+      rec.Designer || '', rec.Owner, 'Queued',
+      '', '', '', '', '', '', 0, 1, '', nowPk_(), nowPk_(), user.email]);
+    // Link the slot back to the task it created (App_Slots.TaskID).
+    setCell_(sheet, rec._row, 'TaskID', taskId);
     logAudit_('Task created from slot', taskId, 'slot=' + slotId);
     selectNextTaskForDesigner_(rec.Designer);
     return { ok: true, status: status, taskId: taskId };

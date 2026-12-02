@@ -6,7 +6,9 @@
  * Asia/Karachi, action, record id and detail. Rows are appended only —
  * no function in this project edits or deletes an Activity_Log /
  * audit row. Admins read it with audit.view; the UI shows the latest
- * 100 entries. If the tab does not exist yet (Task C), logging is
+ * 100 entries. Activity_Log headings are Time, Actor, Action, RecordID,
+ * Detail (verified in the Sheet). The reader below also accepts RecordId.
+ * If the tab does not exist yet (Task C), logging is
  * silently skipped so a missing log tab can never break a task action
  * or hide a failure — the missing tab itself is a Task C finding.
  */
@@ -31,7 +33,7 @@ function getAuditLog(page, pageSize) {
   return {
     page: p, pageSize: size, total: rows.length,
     rows: reversed.slice(start, start + size).map(function (r) {
-      return { time: r.Time, actor: r.Actor, action: r.Action, recordId: r.RecordId, detail: r.Detail };
+      return { time: r.Time, actor: r.Actor, action: r.Action, recordId: r.RecordID || r.RecordId || '', detail: r.Detail };
     })
   };
 }

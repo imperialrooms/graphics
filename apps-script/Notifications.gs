@@ -1,7 +1,10 @@
 /**
  * Notifications.gs — in-app notifications only (no external email yet).
  *
- * Notifications are rows in the Notifications tab, shown in the app's
+ * Notifications are rows in the Notifications tab (headings Time,
+ * Recipient, Text, TaskID, Read per docs/DATABASE.md; the reader below
+ * also accepts the TaskId / RecipientEmail spellings, so a tab created
+ * with either spelling still reads), shown in the app's
  * notification centre and marked read there. No email is sent by this
  * file: sending mail as the owner / from a shared mailbox needs a
  * separate, tested decision in Task D (sender identity, quota, and
@@ -36,9 +39,9 @@ function getNotifications() {
   var book = openBook_();
   var rows = readTab_(book, 'Notifications');
   return rows
-    .filter(function (r) { return String(r.Recipient || '').toLowerCase() === user.email; })
+    .filter(function (r) { return String(r.Recipient || r.RecipientEmail || '').toLowerCase() === user.email; })
     .map(function (r) {
-      return { time: r.Time, text: r.Text, taskId: r.TaskId, read: String(r.Read).toLowerCase() === 'true', _row: r._row };
+      return { time: r.Time, text: r.Text, taskId: r.TaskID || r.TaskId || '', read: String(r.Read).toLowerCase() === 'true', _row: r._row };
     })
     .reverse();
 }
@@ -50,7 +53,7 @@ function markNotificationsRead() {
     var sheet = getSheetOrThrow_(book, 'Notifications');
     var rows = readTab_(book, 'Notifications');
     rows.forEach(function (r) {
-      if (String(r.Recipient || '').toLowerCase() === user.email && String(r.Read).toLowerCase() !== 'true') {
+      if (String(r.Recipient || r.RecipientEmail || '').toLowerCase() === user.email && String(r.Read).toLowerCase() !== 'true') {
         setCell_(sheet, r._row, 'Read', 'true');
       }
     });

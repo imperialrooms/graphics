@@ -14,7 +14,8 @@ const brands = ['YB', 'OXF', 'IR', 'MB', 'RP'];
 let profile = null, perms = [], page = 'Dashboard', query = '', statusFilter = 'All',
   brandFilter = 'All', designerFilter = 'All', taskPage = 1, taskTotal = 0,
   tasks = [], stats = null, slots = [], notifications = [], myTab = 'Assigned',
-  month = 11, year = 2026, kind = 'slot', editing = null, refreshTimer = null, syncing = false;
+  month = 11, year = 2026, kind = 'slot', editing = null, refreshTimer = null, syncing = false,
+  designers = [], queue = [], queueLoaded = false, openTasks = [], openLoaded = false, openLoading = false;
 
 const can = p => perms.indexOf(p) !== -1;
 function has(p) { return can(p); }
@@ -52,7 +53,7 @@ function loadAll() {
     profile = p; perms = p.permissions || [];
     $('whoLine').textContent = 'Signed in as ' + p.name + ' · ' + p.role;
     $('newSlot').hidden = !can('slot.create');
-    renderNav(); loadStats(); loadTasks(); loadSlots(); loadNotifications();
+    renderNav(); loadStats(); loadTasks(); loadSlots(); loadNotifications(); loadDesigners();
   });
 }
 function loadStats() { call('getDashboardStats', [], s => { stats = s; render(); }); }
@@ -61,6 +62,31 @@ function loadTasks() {
     res => { tasks = res.rows; taskTotal = res.total; render(); });
 }
 function loadSlots() { call('getSlots', [1, 100, {}], res => { slots = res.rows; render(); }); }
+/* Active Designers from the Users tab (server listDesigners). No designer
+   email is ever invented client-side; if the call fails or no Designer
+   exists, every designer control falls back to 'Unassigned'. */
+function loadDesigners() { call('listDesigners', [], d => { designers = d || []; }); }
+function designerOptions(selected) {
+  return '<option value="">Unassigned</option>' + designers.map(d => '<option value="' + esc(d.email) + '"' + (d.email === selected ? ' selected' : '') + '>' + esc(d.name || d.email) + '</option>').join('');
+}
+/* Open (non-Completed) tasks for the Dashboard, fetched from the server by
+   status — the Dashboard must NOT filter only the loaded page (25 rows),
+   which is why it used to show 'No matching tasks' while open work existed. */
+function loadOpenTasks() {
+  if (openLoading) return; openLoading = true; openTasks = [];
+  const statuses = ['In Progress', 'Ready to Start', 'Queued', 'Paused'];
+  const order = { 'P1': 1, 'P2': 2, 'P3': 3, 'P4': 4 };
+  let i = 0;
+  const next = () => {
+    if (i >= statuses.length) {
+      openLoading = false; openLoaded = true;
+      openTasks.sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')) || (order[a.priority] || 9) - (order[b.priority] || 9));
+      render(); return;
+    }
+    call('getTasks', [1, 25, { status: statuses[i++] }], res => { openTasks = openTasks.concat(res.rows || []); next(); });
+  };
+  next();
+}
 function loadNotifications() { call('getNotifications', [], n => { notifications = n; render(); }); }
 
 function renderNav() {
@@ -74,7 +100,7 @@ function renderNav() {
   const unread = notifications.filter(n => !n.read).length;
   $('bell').textContent = 'Alerts' + (unread ? ' (' + unread + ')' : '');
 }
-function go(p) { page = p; query = ''; statusFilter = brandFilter = designerFilter = 'All'; taskPage = 1; loadTasks(); render(); }
+function go(p) { page = p; query = ''; statusFilter = brandFilter = designerFilter = 'All'; taskPage = 1; openLoaded = false; loadTasks(); render(); }
 function shift(n) { month += n; if (month < 0) { year--; month = 11; } if (month > 11) { year++; month = 0; } render(); }
 function badge(s) { return '<span class="pill ' + esc(s) + '">' + esc(s) + '</span>'; }
 function btn(label, code, cls) { return '<button type="button" class="' + (cls || '') + '" onclick="' + code + '">' + label + '</button>'; }
@@ -87,6 +113,8 @@ function table(ts) {
     (t.designer === profile.email && t.status === 'In Progress' ? btn('Pause', "doPause('" + t.id + "'," + t.version + ")") : '') + ' ' +
     (t.designer === profile.email && t.status === 'Paused' ? btn('Resume', "doResume('" + t.id + "'," + t.version + ")") : '') + ' ' +
     (can('task.urgent') && t.designer && ['Ready to Start', 'Queued', 'Paused'].indexOf(t.status) !== -1 ? btn('Urgent', "doUrgent('" + t.id + "'," + t.version + ")") : '') +
+    (can('task.assign') && t.status !== 'Completed' ? ' <select aria-label="Assign designer" onchange="doAssign(\'' + t.id + '\', this.value, ' + t.version + ')">' + designerOptions(t.designer) + '</select>' : '') +
+    (can('task.priority') && t.status !== 'Completed' ? ' <select aria-label="Priority" onchange="doPriority(\'' + t.id + '\', this.value, ' + t.version + ')">' + ['P1', 'P2', 'P3', 'P4'].map(p => '<option' + (p === t.priority ? ' selected' : '') + '>' + p + '</option>').join('') + '</select>' : '') +
     '</td></tr>').join('') + '</tbody></table>' + (!ts.length ? '<p class="muted" style="padding:12px">No matching tasks.</p>' : '') + '</div>';
 }
 function pager() {
@@ -98,6 +126,14 @@ function doComplete(id, v) { call('completeTask', [id, v], r => { toast('Task co
 function doPause(id, v) { call('pauseTask', [id, v], () => { toast('Task paused.'); loadTasks(); }); }
 function doResume(id, v) { call('resumeTask', [id, v], () => { toast('Task resumed — Ready to Start.'); loadTasks(); }); }
 function doUrgent(id, v) { if (confirm('Mark this task urgent? The designer\'s current task will be paused.')) call('markUrgent', [id, v], () => { toast('Urgent task promoted.'); loadTasks(); }); }
+function doAssign(id, designerEmail, v) { call('assignDesigner', [id, designerEmail, v], () => { toast(designerEmail ? 'Designer assigned.' : 'Designer unassigned.'); loadTasks(); loadStats(); }); }
+function doPriority(id, priority, v) { call('updatePriority', [id, priority, v], () => { toast('Priority updated to ' + priority + '.'); loadTasks(); }); }
+function loadQueue() { call('getDesignerQueue', [profile.email], q => { queue = q || []; queueLoaded = true; render(); }); }
+function moveQueue(i, dir) {
+  const j = i + dir; if (j < 0 || j >= queue.length) return;
+  const ids = queue.map(t => t.id); const tmp = ids[i]; ids[i] = ids[j]; ids[j] = tmp;
+  call('reorderQueue', [profile.email, ids], () => { toast('Queue reordered.'); loadQueue(); });
+}
 function approve(id, yes, v) { call('approveSlot', [id, yes, v], r => { toast(yes ? 'Slot approved. Task ' + (r.taskId || '') + ' created.' : 'Slot rejected.'); loadSlots(); loadTasks(); loadStats(); }); }
 
 function openForm(k, id) {
@@ -105,6 +141,9 @@ function openForm(k, id) {
   if (k === 'slot' && !can('slot.create')) return toast('You do not have permission to request a slot.', true);
   if (k === 'task' && !can('task.create')) return toast('You do not have permission to create a task.', true);
   const f = $('form'); f.reset();
+  // Designer list comes only from listDesigners() (Users tab). If no
+  // Designer exists yet, the select stays at 'Unassigned' — never invent one.
+  $('designerSelect').innerHTML = designerOptions('');
   f.elements.date.value = new Date().toISOString().slice(0, 10);
   $('formTitle').textContent = (id ? 'Edit ' : 'New ') + (k === 'slot' ? 'slot request' : 'task');
   $('modal').showModal();
@@ -121,8 +160,9 @@ function render() {
   renderNav();
   let h = '';
   if (page === 'Dashboard' && stats) {
+    if (!openLoaded && !openLoading) loadOpenTasks();
     h = '<div class="cards">' + [['Total tasks', stats.totalTasks], ['In progress', stats.inProgress], ['Completed', stats.completed], ['Awaiting approval', stats.awaitingApproval]].map(x => '<div class="card"><small>' + x[0] + '</small><strong>' + x[1] + '</strong></div>').join('') + '</div>' +
-      '<section><h2>Current and upcoming work</h2>' + table(tasks.filter(t => t.status !== 'Completed')) + '</section>';
+      '<section><h2>Current and upcoming work</h2>' + (!openLoaded ? '<p class="muted" style="padding:12px">Loading open tasks…</p>' : openTasks.length ? table(openTasks.slice(0, 25)) : '<p class="muted" style="padding:12px">No open tasks — see All Tasks for the full list.</p>' + btn('All Tasks', "go('All Tasks')", 'primary')) + '</section>';
   } else if (page === 'Slot Calendar') {
     const start = new Date(year, month, 1), count = new Date(year, month + 1, 0).getDate();
     h = '<section><div class="toolbar">' + btn('Previous', 'shift(-1)') + '<h2>' + start.toLocaleString('en', { month: 'long', year: 'numeric' }) + '</h2>' + btn('Next', 'shift(1)') + '</div><div class="scroll"><div class="calendar">' +
@@ -135,7 +175,7 @@ function render() {
     }
     h += '</div></div></section>';
   } else if (page === 'Approvals') {
-    h = '<section><h2>Slot requests</h2>' + slots.map(s => '<article><strong>' + esc(s.SlotId) + ' · ' + esc(s.Title) + '</strong><p>' + esc(s.Date) + ' · ' + esc(s.Website) + ' · ' + badge(s.Status) + '</p>' + (s.Status === 'Pending' ? btn('Approve', "approve('" + s.SlotId + "',true," + (s.Version || 1) + ")", 'primary') + ' ' + btn('Reject', "approve('" + s.SlotId + "',false," + (s.Version || 1) + ")") : '') + '</article>').join('') + '</section>';
+    h = '<section><h2>Slot requests</h2>' + slots.map(s => '<article><strong>' + esc(s.SlotID) + ' · ' + esc(s.Title) + '</strong><p>' + esc(s.Date) + ' · ' + esc(s.Website) + ' · ' + badge(s.Status) + '</p>' + (s.Status === 'Pending' ? btn('Approve', "approve('" + s.SlotID + "',true," + (s.Version || 1) + ")", 'primary') + ' ' + btn('Reject', "approve('" + s.SlotID + "',false," + (s.Version || 1) + ")") : '') + '</article>').join('') + '</section>';
   } else if (page === 'All Tasks') {
     h = '<section><div class="toolbar">' + (can('task.create') ? btn('+ New task', "openForm('task')", 'primary') : '') +
       '<input id="search" placeholder="Search ID or task" value="' + esc(query) + '" onchange="query=this.value;taskPage=1;loadTasks()">' +
@@ -143,8 +183,12 @@ function render() {
       '<select aria-label="Status" onchange="statusFilter=this.value;taskPage=1;loadTasks()">' + ['All', 'Queued', 'Ready to Start', 'In Progress', 'Paused', 'Completed'].map(s => '<option ' + (s === statusFilter ? 'selected' : '') + '>' + s + '</option>').join('') + '</select></div>' +
       table(tasks) + pager() + '</section>';
   } else if (page === 'My Tasks') {
-    h = '<section><div class="toolbar">' + btn('Assigned', "myTab='Assigned';render()", myTab === 'Assigned' ? 'primary' : '') + btn('Requested', "myTab='Requested';render()", myTab === 'Requested' ? 'primary' : '') + '</div>' +
-      table(tasks.filter(t => myTab === 'Assigned' ? t.designer === profile.email : t.owner === profile.email)) + '</section>';
+    if (myTab === 'Queue' && !queueLoaded) loadQueue();
+    h = '<section><div class="toolbar">' + btn('Assigned', "myTab='Assigned';render()", myTab === 'Assigned' ? 'primary' : '') + btn('Requested', "myTab='Requested';render()", myTab === 'Requested' ? 'primary' : '') + btn('My Queue', "myTab='Queue';queue=[];queueLoaded=false;render()", myTab === 'Queue' ? 'primary' : '') + '</div>' +
+      (myTab === 'Queue'
+        ? '<p class="muted">Designer queue, in scheduled-date then priority order. A Manager can reorder it with the up/down buttons' + (can('task.assign') ? '' : ' (reordering needs task.assign).') + '</p>' +
+          (queue.length ? '<ol>' + queue.map((t, i) => '<li><strong>' + esc(t.id) + ' · ' + esc(t.title) + '</strong> — ' + esc(t.date || '') + ' · ' + esc(t.priority) + ' · ' + badge(t.status) + (can('task.assign') ? ' ' + btn('↑', 'moveQueue(' + i + ',-1)') + ' ' + btn('↓', 'moveQueue(' + i + ',1)') : '') + '</li>').join('') + '</ol>' : '<p class="muted">No tasks in your queue.</p>')
+        : table(tasks.filter(t => myTab === 'Assigned' ? t.designer === profile.email : t.owner === profile.email))) + '</section>';
   } else if (page === 'Reports') {
     h = '<section><h2>Designer workload</h2><p class="muted">Reports load from the server. Export is available to authorised roles.</p></section>';
     call('getReports', [], r => { $('view').innerHTML = '<section><h2>Designer workload</h2>' + r.byDesigner.map(u => '<article><strong>' + esc(u.designer) + '</strong> ' + u.completed + ' completed · ' + u.open + ' open · ' + u.elapsedMinutes + ' min tracked</article>').join('') + '</section>'; });

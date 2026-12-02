@@ -18,14 +18,23 @@
  * Original values are never overwritten by the mapping; App_Tasks stores
  * the mapped status and the original status side by side for audit.
  *
- * One authoritative record per task: App_Tasks.taskId is unique. The
+ * One authoritative record per task: App_Tasks.TaskID is unique.
+ * App_Tasks headings are the exact 23 Sheet headings (Task C):
+ * TaskID, Title, Instructions, Website, Category, SlotID, ScheduledDate,
+ * Priority, Designer, Owner, Status, OriginalStatus, OpenDate, CloseDate,
+ * DesignerComment, ActualStart, CompletedAt, ElapsedMinutes, Version,
+ * SourceRow, CreatedAt, UpdatedAt, UpdatedBy. Code must use those exact
+ * strings — readTab_() keys rows by the exact heading, it never renames. The
  * original Daily Task tab is the historical source of truth and is never
  * deleted, replaced or overwritten. A controlled sync (Task C) mirrors
  * approved changes between Daily Task and App_Tasks; direct edits to
  * App_Tasks do not rewrite history rows.
  *
- * Concurrency: every write goes through withSheetLock_() (LockService,
- * document lock, 30 s) and stamps a monotonically increasing version
+ * Concurrency: every write goes through withSheetLock_() (LockService
+ * SCRIPT lock, 30 s — a standalone Apps Script project has no document,
+ * so getDocumentLock() returns null and every write failed with
+ * 'Cannot read properties of null (reading tryLock)' until this fix)
+ * and stamps a monotonically increasing version
  * number on the record. Writers pass the version they read; a mismatch
  * throws 'Record changed by another user. Please reload.' — simultaneous
  * users cannot silently overwrite each other (see Tasks.gs).
@@ -109,9 +118,14 @@ function appendRow_(book, name, values) {
   return sheet.getLastRow();
 }
 
-/** Document lock for all writes; throws if the lock cannot be obtained. */
+/** Script lock for all writes; throws if the lock cannot be obtained.
+ * FIX 1 Dec 2026: getDocumentLock() returns null in a standalone
+ * (non-container-bound) Apps Script project, so every write failed
+ * with 'Cannot read properties of null (reading tryLock)'. getScriptLock()
+ * is the correct lock for a standalone web app; it serialises writes
+ * across all users of this script. */
 function withSheetLock_(fn) {
-  var lock = LockService.getDocumentLock();
+  var lock = LockService.getScriptLock();
   if (!lock.tryLock(30000)) throw new Error('The system is busy. Please try again.');
   try { return fn(); }
   finally { lock.releaseLock(); }

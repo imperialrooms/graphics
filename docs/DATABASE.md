@@ -29,15 +29,15 @@ script property — never in this repo.
 
 | Tab | Columns (row 1) | Notes |
 |---|---|---|
-| App_Tasks | TaskId, Title, Instructions, Owner, Website, Category, Date, Priority, Designer, Status, ActualStart, CompletedAt, SlotId, ElapsedMinutes, Version, UpdatedAt, UpdatedBy | One authoritative record per task; TaskId unique. QueueOrder is an additional column used by manager reordering (see Queue.gs). |
-| App_Slots | SlotId, Title, Instructions, Owner, Website, Category, Date, Priority, Designer, Status, TaskId, Version, UpdatedAt, UpdatedBy | TaskId filled on approval. |
-| Users | Email, Name, Role, Active, Status, Websites, WebsitesView, WebsitesEdit, OverridesGranted, OverridesDenied | Email is the key. Active=true/false. First row: initial Super Admin. |
+| App_Tasks | TaskID, Title, Instructions, Website, Category, SlotID, ScheduledDate, Priority, Designer, Owner, Status, OriginalStatus, OpenDate, CloseDate, DesignerComment, ActualStart, CompletedAt, ElapsedMinutes, Version, SourceRow, CreatedAt, UpdatedAt, UpdatedBy | One authoritative record per task; TaskID unique. **Corrected 1 Dec 2026 (Task F fix): the old doc listed TaskId/Date/SlotId and 17 columns — the Sheet created in Task C has 23 columns with TaskID/ScheduledDate/SlotID and Owner after Designer. Code now matches the Sheet.** QueueOrder is an additional column used by manager reordering (see Queue.gs); the migrated Sheet has no QueueOrder column yet, so reorderQueue fails closed until the administrator adds one. |
+| App_Slots | SlotID, Title, Instructions, Owner, Website, Category, Date, Priority, Designer, Status, TaskID, Version, UpdatedAt, UpdatedBy | TaskID filled on approval. **Corrected 1 Dec 2026: SlotId/TaskId -> SlotID/TaskID.** |
+| Users | Email, Name, Role, Active, Status, Websites, WebsitesView, WebsitesEdit, OverridesGranted, OverridesDenied, CreatedAt | Email is the key. Active=true/false. First row: initial Super Admin. |
 | Roles | Role, Permissions, UpdatedAt | Custom roles only; built-in roles live in Permissions.gs. |
 | Permissions | Permission, Description | Reference list of permission names. |
 | Websites | Code, Name, Active | Codes: YB, OXF, IR, MB, RP (config only). |
 | Categories | Category, Active | Sale banners, Email campaign, Blog images, Listing images. |
-| Notifications | Time, Recipient, Text, TaskId, Read | In-app only; no external email yet. |
-| Activity_Log | Time, Actor, Action, RecordId, Detail | Append-only audit trail. |
+| Notifications | Time, Recipient, Text, TaskID, Read | In-app only; no external email yet. (Reader also accepts TaskId / RecipientEmail spellings.) |
+| Activity_Log | Time, Actor, Action, RecordID, Detail | Append-only audit trail. **Corrected 1 Dec 2026: RecordId -> RecordID.** |
 | Time_Log | TaskId, Event, Actor, Time, Note | start / pause / complete events. |
 | Holidays | Date, Name | Days with no slot capacity / no queue eligibility. |
 | Recycle_Bin | RecordId, Type, Title, DeletedBy, DeletedAt, Data | Soft-deleted records; restore is admin-only. |
@@ -77,7 +77,9 @@ must be reviewed by a Manager before the task is queued.
 
 ## Concurrency
 
-Every write takes the document lock (`LockService`) and stamps a
-`Version` number. Writers pass the version they read; a mismatch
+Every write takes the SCRIPT lock (`LockService.getScriptLock()`) and
+stamps a `Version` number. **Corrected 1 Dec 2026: getDocumentLock()
+returns null in a standalone Apps Script project and broke every
+write; see Database.gs.** Writers pass the version they read; a mismatch
 throws "Record changed by another user. Please reload." See
 `Database.gs` and `Tasks.gs`.

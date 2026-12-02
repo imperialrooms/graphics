@@ -115,6 +115,18 @@ function listUsers() {
   });
 }
 
+// Active Designers, for the assign/designer dropdowns in Scripts.html.
+// listUsers() requires user.manage, which a Manager (task.assign) does not
+// hold, so assigning would be impossible from the UI without this.
+// Any authorised user may call it; it returns only email + name + role
+// of active Designers — no permissions, overrides or other users.
+function listDesigners() {
+  requireAuthorisedUser_();
+  return readUsersTab_().filter(function (u) {
+    return u.active && String(u.role || '').toLowerCase() === 'designer';
+  }).map(function (u) { return { email: u.email, name: u.name || u.email }; });
+}
+
 function addUser(input) {
   requirePermission_('user.create');
   if (!input || !input.email || !input.role) throw new Error('Email and role are required.');
@@ -123,10 +135,13 @@ function addUser(input) {
     var book = openBook_();
     if (getCallerRecordByEmail_(input.email)) throw new Error('A user with this email already exists.');
     var sheet = getSheetOrThrow_(book, 'Users');
+    // Users has 11 columns (Task C): Email, Name, Role, Active, Status,
+    // Websites, WebsitesView, WebsitesEdit, OverridesGranted,
+    // OverridesDenied, CreatedAt. The old code wrote only 10 values.
     sheet.appendRow([input.email.toLowerCase().trim(), input.name || '', input.role, 'true', 'Active',
       (input.websitesView || []).join(', '), (input.websitesView || []).join(', '),
       (input.websitesEdit || []).join(', '), (input.overridesGranted || []).join(', '),
-      (input.overridesDenied || []).join(', ')]);
+      (input.overridesDenied || []).join(', '), nowPk_()]);
     logAudit_('User added', input.email, 'role=' + input.role);
     return { ok: true };
   });

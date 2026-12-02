@@ -29,10 +29,15 @@ function createTask(input) {
   return withSheetLock_(function () {
     var book = openBook_();
     var id = nextId_(book, 'App_Tasks', 'T-');
-    var row = [id, input.title, input.instructions || '', user.email,
-      input.website, input.category || '', input.date || todayPk_(),
-      input.priority || 'P3', input.designer || '', 'Queued', '',
-      '', '', 0, 1, nowPk_(), user.email];
+    // Row order is the exact 23-col App_Tasks Sheet layout (Task C).
+    // New tasks fill only the application fields; the historical fields
+    // (OriginalStatus/OpenDate/CloseDate/DesignerComment/SourceRow) stay
+    // blank, SlotID stays '' unless the task comes from a slot, and
+    // ActualStart/CompletedAt stay '' until Start/Complete record them.
+    var row = [id, input.title, input.instructions || '', input.website,
+      input.category || '', '', input.date || todayPk_(),
+      input.priority || 'P3', input.designer || '', user.email, 'Queued',
+      '', '', '', '', '', '', 0, 1, '', nowPk_(), nowPk_(), user.email];
     appendRow_(book, 'App_Tasks', row);
     logAudit_('Task created', id, 'website=' + input.website);
     logActivity_('Task created', id, user.email);
@@ -56,7 +61,7 @@ function updateTask(id, patch, expectedVersion) {
     checkVersion_(rec, expectedVersion);
     var sheet = getSheetOrThrow_(book, 'App_Tasks');
     var updates = { Title: patch.title, Instructions: patch.instructions,
-      Category: patch.category, Date: patch.date };
+      Category: patch.category, ScheduledDate: patch.date };
     applyUpdates_(sheet, rec._row, updates, appTaskColumns_());
     bumpVersion_(sheet, rec._row, rec.version);
     logAudit_('Task updated', id, '');
@@ -71,15 +76,22 @@ function assignDesigner(taskId, designerEmail, expectedVersion) {
     var rec = findAppTask_(book, taskId);
     if (!rec) throw new Error('Task not found.');
     if (!hasWebsiteAccess_(user, rec.website, 'task.assign')) throw new Error('Access denied.');
-    var designer = getCallerRecordByEmail_(designerEmail);
-    if (!designer || designer.role !== 'Designer') throw new Error('Assignee must be an active Designer.');
+    // Empty designerEmail clears the assignment (the UI's 'Unassigned'
+    // option). A non-empty assignee must be an active Designer in Users.
+    var designer = null;
+    if (designerEmail) {
+      designer = getCallerRecordByEmail_(designerEmail);
+      if (!designer || designer.role !== 'Designer' || !designer.active) {
+        throw new Error('Assignee must be an active Designer.');
+      }
+    }
     checkVersion_(rec, expectedVersion);
     var sheet = getSheetOrThrow_(book, 'App_Tasks');
     var oldDesigner = rec.designer;
-    setCell_(sheet, rec._row, 'Designer', designerEmail);
+    setCell_(sheet, rec._row, 'Designer', designerEmail || '');
     if (rec.status === 'Ready to Start') setCell_(sheet, rec._row, 'Status', 'Queued');
     bumpVersion_(sheet, rec._row, rec.version);
-    logAudit_('Designer assigned', taskId, designerEmail);
+    logAudit_(designerEmail ? 'Designer assigned' : 'Designer unassigned', taskId, designerEmail || '');
     selectNextTaskForDesigner_(oldDesigner);
     selectNextTaskForDesigner_(designerEmail);
     return { ok: true, version: rec.version + 1 };
@@ -229,28 +241,43 @@ function completeTask_(book, rec, user, expectedVersion) {
 
 // ---- helpers (shared with Slots.gs / Queue.gs) ----
 
+// Exact 23 App_Tasks Sheet headings (Task C) — code must match the Sheet,
+// never the other way round. (Renamed 1 Dec 2026: TaskId->TaskID,
+// Date->ScheduledDate, SlotId->SlotID; Owner now sits after Designer,
+// and OriginalStatus/OpenDate/CloseDate/DesignerComment/SourceRow/
+// CreatedAt are preserved, not dropped.)
 function appTaskColumns_() {
-  return ['TaskId', 'Title', 'Instructions', 'Owner', 'Website', 'Category', 'Date',
-    'Priority', 'Designer', 'Status', 'ActualStart', 'CompletedAt', 'SlotId',
-    'ElapsedMinutes', 'Version', 'UpdatedAt', 'UpdatedBy'];
+  return ['TaskID', 'Title', 'Instructions', 'Website', 'Category', 'SlotID',
+    'ScheduledDate', 'Priority', 'Designer', 'Owner', 'Status', 'OriginalStatus',
+    'OpenDate', 'CloseDate', 'DesignerComment', 'ActualStart', 'CompletedAt',
+    'ElapsedMinutes', 'Version', 'SourceRow', 'CreatedAt', 'UpdatedAt', 'UpdatedBy'];
 }
 
 function findAppTask_(book, id) {
   var rows = readTab_(book, 'App_Tasks');
   for (var i = 0; i < rows.length; i++) {
-    if (String(rows[i].TaskId || '').trim() === String(id).trim()) return normaliseTask_(rows[i]);
+    if (String(rows[i].TaskID || '').trim() === String(id).trim()) return normaliseTask_(rows[i]);
   }
   return null;
 }
 
+// Normalised task. 'date' is kept as an alias of ScheduledDate because the
+// client and Queue.gs sort on it; 'scheduledDate' is the canonical name.
+// All 23 Sheet fields are carried so nothing (OriginalStatus, OpenDate,
+// CloseDate, DesignerComment, SourceRow, CreatedAt) is silently lost.
 function normaliseTask_(r) {
   return {
-    id: r.TaskId, title: r.Title, instructions: r.Instructions, owner: r.Owner,
-    website: r.Website, category: r.Category, date: r.Date, priority: r.Priority,
-    designer: r.Designer, status: r.Status, actualStart: r.ActualStart,
-    completedAt: r.CompletedAt, slotId: r.SlotId,
+    id: r.TaskID, title: r.Title, instructions: r.Instructions, owner: r.Owner,
+    website: r.Website, category: r.Category, scheduledDate: r.ScheduledDate,
+    date: r.ScheduledDate, priority: r.Priority,
+    designer: r.Designer, status: r.Status,
+    originalStatus: r.OriginalStatus, openDate: r.OpenDate, closeDate: r.CloseDate,
+    designerComment: r.DesignerComment, actualStart: r.ActualStart,
+    completedAt: r.CompletedAt, slotId: r.SlotID,
     elapsedMinutes: Number(r.ElapsedMinutes || 0),
-    version: Number(r.Version || 1), updatedAt: r.UpdatedAt, updatedBy: r.UpdatedBy,
+    version: Number(r.Version || 1), sourceRow: r.SourceRow,
+    createdAt: r.CreatedAt, updatedAt: r.UpdatedAt, updatedBy: r.UpdatedBy,
+    queueOrder: Number(r.QueueOrder || 0),
     _row: r._row
   };
 }
@@ -293,7 +320,7 @@ function nextId_(book, tab, prefix) {
   var rows = readTab_(book, tab);
   var max = 0;
   rows.forEach(function (r) {
-    var id = String(r.TaskId || r.SlotId || '');
+    var id = String(r.TaskID || r.SlotID || '');
     var n = parseInt(id.replace(/[^0-9]/g, ''), 10);
     if (!isNaN(n) && n > max) max = n;
   });
