@@ -1,0 +1,490 @@
+# FIX NOTES — Workflow v2 (Version 12, 2 Dec 2026)
+
+Rebuild of the production app around the team's REAL Slot / Daily Task
+flow, as verified live on 2 Dec 2026 (screenshots + direct Sheet reads).
+LOCAL FILES ONLY — nothing here has been pushed, deployed, or written
+to the Sheet. Version 12 deploy + live test is the next step (push
+approval needed first).
+
+## 1. Login decision — GOOGLE STAYS
+
+The user delegated the choice ('whichever is best, no issues,
+perfect'). **Google login is the choice**, for these reasons:
+
+- Real per-user identity: every server function reads
+  `Session.getEffectiveUser().getEmail()` and gates on the Users tab,
+  so the app always knows WHO acted. No manual email entry, no
+  localStorage identity, no hidden buttons — all of which the original
+  brief forbids.
+- Roles enforced server-side, not in the UI. A hidden button is never
+  the enforcement; `requireAuthorisedUser_()` /
+  `requirePermission_()` run on every function.
+- No passwords to store, manage, or reset; no anonymous deployment
+  change (the deployment stays "Anyone with a Google Account",
+  execute as "User accessing the web app").
+- One-click AccountChooser links per user: `accounts.google.com/
+  AccountChooser?continue=<exec URL>?view=app&Email=<user>` — verified
+  live 2 Dec 2026 for the owner; it opens the app as that account
+  even when other accounts are also signed in. (The multi-account
+  Drive error — 'Sorry, unable to open the file at this time' — is
+  bypassed by this link, because the request arrives as the right
+  account. Ahmad's link was given to the user for his own browser
+  test.)
+
+**NOT implemented — shared password (e.g. 12345 for everyone).**
+Anyone knowing it could act as anyone, including Super Admin, and
+the app would lose all per-user identity, auditing, and role
+enforcement. The code contains no shared password, no password field,
+no `12345`.
+
+## 2. Approval — assigning a designer STARTS the task immediately
+
+This is a documented deviation from the original Task F brief (which
+required a separate manager approval for slot confirmation). In the
+team's real flow, the control point is slot planning: the Super Admin
+creates the month grid, a member books a slot, and when the task is
+created with a designer it starts right away — Status 'In Progress'
++ Open Date auto-set — exactly as the old Sheet flow. There is no
+separate approval gate on tasks. `approveSlot()` remains only for
+App_Slots rows created the old (single-slot) way; a booked grid cell
+needs no approval.
+
+## 3. Permission table (v2)
+
+| Permission | Super Admin | Admin | Manager | Task Owner | Designer |
+|---|---|---|---|---|---|
+| task.create / task.edit.own / task.edit.all | ✓ | ✓ | ✓ | ✓ | ✓ (create, edit.own) |
+| task.start / task.complete | ✓ | ✓ | ✓ | ✓ | ✓ |
+| task.priority | ✓ | ✓ | ✓ | ✓ | ✓ |
+| task.urgent | ✓ | ✓ | ✓ | — | — |
+| task.delete | ✓ | ✓ | — | — | — |
+| slot.view / slot.book | ✓ | ✓ | ✓ | ✓ | ✓ |
+| slot.create (single + bulk month) | ✓ only | — | — | — | — |
+| slot.approve / slot.delete | ✓ | ✓ | ✓ (approve) | — | — |
+| trash.restore | ✓ | ✓ | — | — | — |
+| users.manage / roles.manage / settings.manage / backup.export | ✓ | — | — | — | — |
+
+Rules (Permissions.gs + Auth.gs):
+- `slot.create` removed from Admin and Manager role lists — Super
+  Admin only.
+- `slot.book` is new, granted to every authorised role; booking is
+  gated on it (`requirePermission_('slot.book', site)`).
+- `slot.book` is an edit-scope permission (Auth.gs), so it requires
+  the user's WebsitesEdit scope.
+- All authorised roles get FULL daily-task add/edit/complete,
+  Dashboard, My Tasks, Slots view + booking, notifications, reports.
+  (Designer gained task.create / task.edit.own / task.priority;
+  Task Owner gained task.priority / task.start / task.complete;
+  Manager gained task.start / task.complete.)
+- `task.delete` / `slot.delete` / `trash.restore` remain Admin-only.
+
+## 4. App_Tasks ↔ Daily Task field map (dual-write)
+
+Daily Task tab, 11 columns: T, TASK, INSTRUCTION, ASSIGN BY,
+DEPARTMENT, PRIORITY, DESIGNER, STATUS, OPEN DATE, CLOSE DATE,
+DESIGNER COMMENT.
+
+| Daily Task column | Source (App_Tasks / Users) |
+|---|---|
+| T | TaskID — the same TK number (see §5) |
+| TASK | Title |
+| INSTRUCTION | Instructions |
+| ASSIGN BY | Owner's NAME (Users.Name of the signed-in user; defaults to the signed-in user, options = active users' names) |
+| DEPARTMENT | Department name — App_Tasks.Website code mapped back: YB→Yorkshire, OXF→Oxford, IR→Imperial, MB→Moonlight, RP→Rugs Pile; **Inspire has no code** — stored as Website '' and Department 'Inspire' (see §6) |
+| PRIORITY | Priority (P1–P5) |
+| DESIGNER | Designer's NAME (Users.Name), never the email |
+| STATUS | Status map below |
+| OPEN DATE | OpenDate text, Sheet format 'Weekday, Mon D' (e.g. 'Tuesday, Dec 2') |
+| CLOSE DATE | CloseDate text, same format |
+| DESIGNER COMMENT | DesignerComment |
+
+### Status map (App_Tasks → Daily Task)
+
+| App_Tasks Status | Daily Task STATUS |
+|---|---|
+| In Progress | IN PROCESS |
+| Completed | COMPLETE |
+| Queued | (blank) — not started yet |
+| Ready to Start | (blank) — not started yet |
+| Paused | IN PROCESS (the work did start) |
+| Skipped | SKIPPED |
+
+Original mapping the other way (Daily → App, Task C) is unchanged
+(COMPLETE→Completed, IN PROCESS→In Progress, SKIPPED→Skipped,
+blank→review, never auto-activated).
+
+## 5. ID rule
+
+- New tasks take the **NEXT TK number in the Daily Task sequence**,
+  read live at runtime: `nextDailyTaskId_()` scans column A for
+  `TK-####`, takes the max, +1. After TK-2229 comes TK-2230 — the
+  Sheet is the authority; nothing is hardcoded.
+- App_Tasks.TaskID uses the **SAME TK number**. New tasks stop using
+  the T- prefix (the soft-deleted T-1360…T-1364 test tasks stay as
+  they are — they are test records in the Recycle Bin).
+- The 873 ID-only stubs hold TK numbers and count toward the max, so
+  skipping them would collide. The 2 blank-ID rows are never given an
+  ID by the app; they need an architect/user decision.
+- App_Tasks.SourceRow records the Daily Task row number on create;
+  updates write ONLY that row (after verifying the row still holds
+  the same T value). A pre-v2 task with no Daily row gets one appended
+  and SourceRow recorded; `repairDailySync()` (admin, task.edit.all)
+  rebuilds missing mirrors for any task.
+
+## 6. Open gaps (do NOT invent)
+
+- **Inspire has no website code.** The department is stored as the
+  literal 'Inspire' (Website '' in App_Tasks). An Inspire task passes
+  website-scope checks by its literal value; it is not filed under
+  any of IMP/OXF/YSB/MLB/RP. The architect must confirm a code (or
+  confirm 'Inspire' stays codeless) before any code is invented.
+- Department → website mapping (canonical, user decision 2 Dec 2026,
+  see §15): IMP=Imperial, OXF=Oxford, YSB=Yorkshire, MLB=Moonlight,
+  RP=Rugs Pile. The Sheet X-list legacy values (MOON, ASP, SUP, BL,
+  HAFA) are NOT used.
+- Historical Designer values are NAMES (Ahmad/Adil/Hasnain), not
+  emails. The app's designer fields use Users-tab emails internally
+  and write names to Daily Task; historical rows are untouched.
+- Historical dates are year-less text ('Thursday, Jul 17'); the app
+  writes the same text format and never normalises old values.
+
+## 7. Slot grid model + booking rules
+
+The Slot tab is a MONTH CALENDAR GRID, not a task list. The app
+mirrors its structure (never redesigns it):
+
+- Rows = dates 1..N with weekday names; **Sundays are holidays**
+  (pink in the Sheet; the app renders them holiday-red).
+- Columns = categories with website sub-columns:
+  - Sale Banners — All Websites (1 column)
+  - Email campaign — YB, OXF | IR, MB (2 columns)
+  - Blog Posts — YB, OXF, IR, MB, RP (5 columns)
+  - Listing Images — YB, OXF, IR, MB, RP (5 columns)
+- Two header rows sit above each month's dates (categories, then
+  websites); a month is a block of 2 header rows + date rows.
+  Footer rows 'Skipped', 'Extra', 'web not assigned to anyone' sit
+  below the last month and are NEVER touched.
+- A cell holds a count ('2') or a booking note; an empty cell is
+  bookable.
+
+### Server (Slots.gs)
+
+- `getSlotCalendar(month)` — reads the grid for 'YYYY-MM' (default:
+  the Sheet's current month; never assumes Dec 2026). Returns
+  { found, month, monthName, columns, rows: [{ date, dateIso, day,
+  isSunday, cells: [{ col, category, site, value, slotId, version }] }] }.
+  A cell that matches an App_Slots row (same Date + Title + Category)
+  carries its SlotID + Version for the delete button. `found:false`
+  when the month has no date rows.
+- `createSlotMonth(year, month, categories)` — Super Admin only
+  (`slot.create`). Refuses with a clear message when the month already
+  exists. Appends the two header rows + date rows 1..N AFTER the last
+  existing date row (footer rows shift down untouched in content),
+  reusing the Sheet's own headers when readable, weekday names from
+  `Utilities.formatDate`, Sunday background reused from an existing
+  Sunday row (fallback #f4cccc).
+- `bookSlotCell(month, date, col, title)` — gated on `slot.book` and
+  on the cell's website scope. **Refuses a filled cell and Sundays
+  with a clear message — never overwrites.** Writes the title into
+  the grid cell AND creates an App_Slots row (SlotID = next S- number,
+  Title, Date, Category, Website, Owner = signed-in user, Status
+  'Booked'). No approval needed.
+- `createSlot()` (old single-slot path) unchanged; `approveSlot()`
+  now creates the task through the v2 creator (TK ID + dual-write;
+  assigning a designer starts it immediately).
+- Slot delete (Super Admin/Admin): clears the grid cell AND
+  soft-deletes the App_Slots row (RecycleBin.gs, best effort with an
+  audit note if the cell clear fails). Restore re-fills the cell
+  only when it is still empty — it never overwrites a cell that now
+  holds something else.
+- `getSlots()` / `paginate_()` unchanged for the App_Slots list view.
+
+### Client (Scripts.html + Index.html + Styles.html)
+
+- Slots page renders the live grid (two grouped header rows, date
+  rows, booked cells, empty cells clickable, Sundays marked holiday).
+  The grid loads ONLY when the Slots page opens (lazy).
+- Click an empty cell → booking dialog (`#bookDialog`, title input)
+  → `doBook()` → `bookSlotCell()`. Filled cells show the title (+ ×
+  delete when the user holds `slot.delete`).
+- Super Admin only: 'New slot' (old single form) and 'Create month'
+  (year/month/category checkboxes). Other roles never see them.
+- Task form (`openForm('task')`) builds fields dynamically: Title,
+  Instructions, Assign By (defaults to signed-in user's name),
+  Department, Priority P1–P5, Designer (active Designers by name,
+  'Unassigned' allowed), optional booked-slot link, Designer Comment.
+- Lists show Assign By as NAMES (`listMembers()` / `nameOf()`), not
+  owner emails. Status filter gained 'Skipped'.
+
+## 8. Task flow v2 (Tasks.gs)
+
+- **Create WITH a designer:** Status 'In Progress', OpenDate = now
+  in PKT in the Sheet text format ('Weekday, Mon D'), ActualStart =
+  now. One In Progress task per designer is enforced (a second create
+  with the same designer is refused — the old Sheet flow had the
+  designer start immediately, so they can only be on one task).
+- **Create WITHOUT a designer:** Status 'Queued', no Open Date.
+- **Assign designer to a task:** Queued/Ready → In Progress +
+  OpenDate/ActualStart set (when blank); In Progress keeps its
+  original Open Date; Paused stays Paused; finished tasks refuse.
+- **Re-assign of an In Progress task** keeps the original Open Date
+  (never overwritten). Pause and resume also keep it.
+- **Complete:** Status 'Completed', CloseDate/CompletedAt = now
+  (CloseDate in Sheet text format).
+- **Urgent (Queue.gs `markUrgent`):** pauses the designer's current
+  task, sets the urgent one P1 + Ready to Start, and mirrors the
+  urgent task to Daily Task.
+- All of start / pause / resume / complete / update / assign /
+  priority mirror to Daily Task (see §9).
+
+## 9. Dual-write failure behaviour (the safe choice)
+
+**App_Tasks is written FIRST, Daily Task second.** The alternative
+(Daily first) would leave orphan rows in the original tab with no
+matching app record — worse, because the original tab is the
+user-visible Sheet of record.
+
+- **On create:** if the Daily append fails, the just-appended
+  App_Tasks row is DELETED (rollback), a FAILED audit row is logged,
+  and the error is thrown. No half-created task survives.
+- **On update / assign / priority / start / pause / resume /
+  complete / urgent:** if the Daily write fails, the App_Tasks row is
+  restored from a pre-change snapshot (best effort, all 23 columns),
+  a FAILED audit row is logged ('Daily Task sync failed'),
+  Super Admins are notified in-app, and the error is thrown. The
+  App and the Sheet never silently diverge.
+- **Side-effect ordering:** the Daily sync now runs BEFORE the
+  audit/time-log rows and notifications for the change, so a
+  rolled-back change never leaves a 'Task started/completed' audit
+  row or a 'New task' notification behind. (The sync-failed audit row
+  is the exception — it is the record of the failure itself.)
+- **Soft delete:** does NOT alter the Daily Task row. The old Sheet
+  has no deleted marker; the app's Recycle Bin is the record. Restore
+  re-syncs the Daily row from the restored record (failure is
+  audit-logged + alerted, restore still succeeds).
+- **SourceRow trust:** `syncTaskToDaily_()` trusts SourceRow only
+  after verifying that row still holds the same T value; otherwise it
+  searches by T, and appends + records SourceRow when no Daily row
+  exists.
+
+## 10. Speed notes
+
+- Calendar grid reads ONLY when the Slots page opens (lazy);
+  dashboard unchanged; pagination stays 25 rows.
+- NO new polling and NO new load-time server calls were added.
+  The Slots page already called `getSlots()` on open; it now calls
+  `getSlotCalendar()` instead of `getSlots()` for the grid, and the
+  'All Slots' list is a second lazy section (loaded on 'Show all
+  slots' click).
+- The night trigger backups (Task H) run server-side on time-driven
+  triggers and never touch page load. Nothing in this change makes
+  the app open slower.
+
+## 11. Files changed
+
+| File | Lines | Change |
+|---|---|---|
+| apps-script/Tasks.gs | 738 | v2 task flow, dual-write helpers, TK IDs, rollback |
+| apps-script/Slots.gs | 481 | Grid read, bulk month create, cell booking |
+| apps-script/Permissions.gs | 110 | `slot.book`, slot.create Super Admin only |
+| apps-script/Auth.gs | 132 | `slot.book` is edit-scope |
+| apps-script/Database.gs | 172 | Dept↔code maps, `todayTextPk_()` |
+| apps-script/Queue.gs | 158 | P5; urgent mirrors to Daily Task |
+| apps-script/RecycleBin.gs | 288 | Grid-cell clear on delete; re-sync on restore |
+| apps-script/Settings.gs | 272 | `listMembers()` |
+| apps-script/Scripts.html | 589 | v2 form, calendar grid, booking dialog, names |
+| apps-script/Index.html | 50 | JS-built form; booking dialog |
+| apps-script/Styles.html | 14 | Grid calendar styles |
+| docs/DATABASE.md | 233 | Dual-write mapping, status map, ID rule, grid, permissions v2 |
+| docs/DEPLOYMENT.md | 243 | §8 Workflow v2 deploy + checklist |
+| FIX_NOTES_WF2.md | — | This file |
+
+Unchanged: Code.gs, AuditLog.gs, Backup.gs, Notifications.gs,
+appsscript.json, tests/, docs/AUTH.md, docs/DEPLOYMENT.md §§1–7,
+FIX_NOTES.md, FIX_NOTES_G.md, FIX_NOTES_H2.md.
+
+## 12. Verification (local, 2 Dec 2026)
+
+- `node --check` passes on every changed .gs file and on the
+  extracted Scripts.html script block (43,051 bytes).
+- Greps clean: no `getDocumentLock()` calls (only the pre-existing
+  comment in Database.gs noting the Version 7 fix), no hardcoded
+  Sheet/deployment/script IDs or emails, no native `confirm()` /
+  `alert()` / `prompt()` calls (only comments and the in-app dialog
+  names), no '12345', no Teams / MailApp / sendEmail.
+- No dangling references: the static form fields were removed from
+  Index.html; `designerSelect` no longer appears anywhere.
+- RecycleBin.gs and Settings.gs were re-checked after their edits.
+- Two review fixes applied before sign-off: (1) audit/time-log/
+  notification side effects now run AFTER the Daily sync in all
+  lifecycle functions, so a rolled-back change leaves no false audit
+  trail; (2) `updateTask`'s change log only lists fields actually
+  being changed; (3) `markUrgent` now mirrors the urgent task to
+  Daily Task.
+
+## 13. Live-test checklist — Version 12 (NOT yet run; needs deploy)
+
+Prerequisites: push this branch (approval needed), deploy as
+Version 12 from the Apps Script editor, confirm the deploy number.
+Test as the Super Admin (imperialrooms2@gmail.com) in a clean
+single-account browser profile, then — only when the user says so —
+with Designer Ahmad in his own session.
+
+1. **App loads, no regression:** Dashboard counts unchanged
+   (1,344 baseline), no new load-time calls, load time not worse
+   than Version 11.
+2. **Create task WITH a designer:** App_Tasks row + Daily Task row
+   appear with the SAME next TK number (TK-2230 or the next unused),
+   status IN PROCESS, Open Date set to today in Sheet text format,
+   Assign By = signed-in user's name, Designer = designer's name.
+3. **Create task WITHOUT a designer:** Status Queued, Daily Task
+   status blank, no Open Date.
+4. **Complete the task:** Daily Task CLOSE DATE + COMPLETE; App_Tasks
+   CloseDate/CompletedAt set.
+5. **Re-assign an In Progress task:** Open Date does NOT change.
+6. **Slot Calendar:** opens the live Dec 2026 grid (dates, categories,
+   Sundays holiday). Book an empty cell → title appears in the cell
+   AND an App_Slots row exists (Status 'Booked'). Book a FILLED cell
+   → refused with a clear message, cell unchanged.
+7. **Permissions:** a member (non-Super Admin) sees NO slot-create
+   controls; Super Admin sees 'Create month' + 'New slot'.
+8. **Bulk month create:** create a test month (e.g. Jan 2027) →
+   new date rows appear AFTER the last existing date row, no existing
+   row touched, footer rows intact; creating the same month again is
+   refused. (Delete the test month's rows only with user approval —
+   they are real Sheet rows.)
+9. **Delete + restore:** soft-delete a test task → Daily Task row
+   UNCHANGED, Recycle Bin holds it; restore → Daily row re-synced.
+   Slot delete clears the grid cell; restore re-fills it.
+10. **No historical row touched:** re-verify Daily Task counts
+    (1,344 live rows) and Slot grid values after all tests; the only
+    Daily Task changes are the test tasks' own rows.
+
+## 14. Known limits / follow-ups for the architect
+
+- The calendar reads the whole Slot tab grid in one call
+  (getValues on the date rows) — fine for a month grid; if the tab
+  grows to many months, `getSlotCalendar` should read only the
+  requested month's block.
+- `getSlotCalendar` matches grid cells to App_Slots rows by
+  Date+Title+Category; two cells with the same title on the same date
+  in the same category would both claim the same SlotID. Booking
+  titles are free text — a future tightening could store the SlotID
+  in a hidden cell note.
+- One-In-Progress-per-designer is enforced on create/assign; the
+  queue's auto-promotion (`selectNextTaskForDesigner_`) respects it.
+- The old 'Approve slot' path still exists for App_Slots rows made
+  the old way; booked grid cells skip approval by design.
+- App_Slots header-like rows and the 873 ID-only stubs still need
+  the architect's review (unchanged from Task C).
+
+## 15. Canonical SHOP codes + Assign By live list (2 Dec 2026, follow-up)
+
+The user confirmed the canonical SHOP list: **IMP, OXF, YSB, MLB, RP**
+— exactly 5 codes for the 5 departments: Imperial→IMP, Oxford→OXF,
+Yorkshire→YSB, Moonlight→MLB, Rugs Pile→RP. This OVERRIDES the
+Sheet X-list legacy values (MOON, ASP, SUP, BL, HAFA are not used).
+
+### Why the code changed
+
+The WF2 build used the Slot calendar's header abbreviations
+(YB/OXF/IR/MB/RP) as the stored website codes. The user then
+confirmed the canonical list, which differs in three places
+(YB→YSB, IR→IMP, MB→MLB). The stored code set is now IMP/OXF/YSB/
+MLB/RP everywhere a code is stored or checked (Database.gs maps,
+Permissions.gs `WEBSITES`, task/slot forms and filters, docs).
+
+### Grid aliases (the only place the old codes survive)
+
+The Slot tab's headers still read YB, OXF, IR, MB, RP — the Sheet is
+mirrored as-is, never relabelled. Aliases live ONLY at the grid
+boundary (Database.gs `GRID_ALIAS_` + `gridLabelToCodes_()` /
+`canonicalWebsiteForGridSite_()` / `canonicalSiteKey_()`):
+
+| Grid header label | Canonical code |
+|---|---|
+| YB | YSB |
+| IR | IMP |
+| MB | MLB |
+| OXF | OXF |
+| RP | RP |
+| 'YB, OXF' (group column) | 'YSB, OXF' (stored group value) |
+| '(IR, MB)' (group column) | 'IMP, MLB' (stored group value) |
+| All Websites | '*' (stored value) |
+
+- `bookSlotCell()` stores the canonical code for the booked column
+  (a Blog Posts MB cell books as Website 'MLB'); the grid label
+  itself is kept only in the audit text.
+- `findSlotGridCell_()` / `clearSlotGridCell_()` /
+  `restoreSlotGridCell_()` compare by canonical site key, so a slot
+  stored as 'MLB' still finds its 'MB' grid cell (and vice versa).
+- `slotCellAccess_()` and `hasWebsiteAccess_()` canonicalise both
+  the record's website and the user's lists before comparing, so a
+  group value passes when the user may view ANY of its codes, and
+  historical rows stored with a legacy code ('YB') still resolve to
+  their department and stay visible under the canonical code
+  (`deptForWebsite_()` canonicalises on read; `normaliseTask_()`
+  returns the canonical code for display/filtering).
+- No code WRITES a legacy code as a stored Website value anywhere.
+
+### Assign By — live SALE PERSON list (Daily Task V column)
+
+The task form's Assign By dropdown is now the 9 SALE PERSON names
+from the Daily Task tab's protected V-column list, verified live
+2 Dec 2026 (identical in Graphics Automation and in the user's
+reference copy 'Copy of Graphics - WWW 2026'): Miss Annie, Rizwana
+Nasir, Maham Khalid, Abubakar, Zeeshan, Arslan, Muzamil, Sharjeel,
+Usman. (Maham Khalid, Zeeshan and Usman were not in the earlier
+Assign By values — they come from this list.)
+
+- Server: `listSalePersons()` (Settings.gs) reads
+  `'Daily Task'!V2:V20` at runtime, in order, non-empty values; it
+  falls back to the 9 names above only if the read fails or the
+  column is empty. The team maintains the list in the Sheet — no
+  code change needed to add a name.
+- Client: the dropdown starts blank ('Select your name'); the
+  last-chosen name is remembered in localStorage
+  (`graphics-assignBy` — a display preference only, same pattern as
+  dark mode, never auth). The Users.Name default from WF2 is replaced
+  by this: Users names ('Imperial Rooms', 'Ahmad') are not sale
+  persons. `listMembers()` stays for name display elsewhere.
+- Server (Tasks.gs `createTask`): the chosen name is written to the
+  Daily Task ASSIGN BY column unchanged; it resolves to an owner
+  email only when it matches a Users member — a sale person with no
+  Users account keeps the signed-in user as owner.
+- Re-sync preservation: App_Tasks stores only the owner email, so
+  `syncTaskToDaily_()` now preserves the ASSIGN BY name already in
+  the Daily row instead of re-deriving it from the owner (which
+  would have overwritten e.g. 'Maham Khalid' with the owner's Users
+  name on the first update/assign/complete).
+
+### Department dropdown (unchanged shape)
+
+The 5 WEBSITE names (Imperial, Oxford, Yorkshire, Moonlight, Rugs
+Pile) plus Inspire (kept as a department with no code, as in WF2).
+Designer dropdown unchanged (Ahmad, Hasnain, Adil — from Users
+Designers, names match the Y list).
+
+### Verification (local, 2 Dec 2026)
+
+- `node --check` passes on every changed .gs file and on the
+  extracted Scripts.html script block.
+- Greps clean: no 'YB'/'IR'/'MB' as stored website codes outside the
+  grid-alias map and comments; no hardcoded Sheet/deployment/script
+  IDs or emails; no '12345'; no native `confirm()`/`alert()`/
+  `prompt()` calls; no `getDocumentLock()` calls.
+
+### Updated live-test checklist items (Version 12)
+
+- Create a task with Department Moonlight → App_Tasks Website
+  'MLB' and Daily Task DEPARTMENT 'Moonlight'.
+- Create a task with Assign By 'Maham Khalid' → Daily Task ASSIGN
+  BY 'Maham Khalid'; then change its priority → Daily Task ASSIGN BY
+  still 'Maham Khalid' (not overwritten with the owner's name).
+- Assign By dropdown shows all 9 sale person names; the last-chosen
+  name is pre-selected on the next new-task form.
+- Book a Blog Posts MB cell → App_Slots Website 'MLB' and the grid
+  cell still shows the title under the 'MB' header; delete the slot
+  → the 'MB' cell clears.
+- Website filter 'YSB' shows historical Yorkshire tasks stored as
+  'YB' alongside new ones stored as 'YSB'.

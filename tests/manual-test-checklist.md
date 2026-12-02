@@ -21,7 +21,7 @@ labelled `TEST — <date> — delete after verification` and removed afterwards.
 | A2 | Authorised normal user login (Designer) | Dashboard loads, only own queues / permitted menus visible | |
 | A3 | Unauthorised account (Gmail not in Users tab) | "Access unavailable" / "Access denied", no data shown | |
 | A4 | Disabled account (Active=false in Users) | Rejected on next request, no data shown | |
-| A5 | Restricted website: user with YB view-only opens an IR task | Task hidden / action rejected | |
+| A5 | Restricted website: user with YSB view-only opens an IMP task | Task hidden / action rejected | |
 | A6 | Restricted action: Designer tries slot approval | Server rejects, no approval recorded, audit shows no change | |
 | A7 | Direct backend request: call `getTasks` / `createTask` without permission (e.g. from Apps Script editor as an unauthorised user) | Rejected with "Access denied" | |
 | A8 | Client-supplied email: edit the profile request in the browser to another email | Server still uses the signed-in identity; no data for the other user | |

@@ -1,53 +1,167 @@
 /**
- * Tasks.gs — create / update / start / pause / resume / complete (Task F).
+ * Tasks.gs — create / update / start / pause / resume / complete (Task F, Workflow v2).
  *
- * Rules (confirmed business rules, 1 Dec 2026):
- * - Actual start time is recorded ONLY when the designer clicks Start.
- * - Designers mark their own assigned tasks complete; nobody else may
- *   complete a task for them (except Admin / Manager with task.complete
- *   on that website — still audited with the real actor).
- * - Duplicate activation is prevented: a task can only move
- *   Queued/Paused -> Ready to Start once, and only one task per designer
- *   may be In Progress at a time. Queue.gs enforces this on selection.
- * - Every write is locked (LockService) and version-checked: the caller
- *   passes the version it read; a mismatch throws and the UI must reload.
- *   Nothing here trusts a client-supplied email or status.
+ * WORKFLOW v2 (2 Dec 2026 — the user's real Slot / Daily Task flow):
+ * - A member adds a task with dropdowns: Assign By (own name), Department
+ *   (site), Priority, Designer. Selecting a designer STARTS the task
+ *   immediately: Status 'In Progress', Open Date auto-set (Sheet text
+ *   format 'Weekday, Mon D'), ActualStart recorded. No separate manager
+ *   approval gate on tasks — slot planning (Super Admin creates the
+ *   month grid) is the control point. This is a deliberate deviation
+ *   from the original Task F brief (manager approval on tasks); see
+ *   FIX_NOTES_WF2.md.
+ * - Creating WITHOUT a designer leaves the task 'Queued' with no Open Date.
+ * - Completing sets Status 'Completed', Close Date + CompletedAt = now.
+ * - Re-assigning a designer on an In Progress task keeps the original
+ *   Open Date (never overwritten). Pause and resume keep it too.
+ * - One In Progress task per designer: assigning/starting when the
+ *   designer already has another In Progress task fails closed.
  *
- * Statuses: Queued, Ready to Start, In Progress, Paused, Completed,
- * Skipped. Historical statuses map via Database.gs mapStatus_().
- * Completion also: saves completion time, updates the sheet, notifies the
- * task owner, and asks Queue.gs to ready the next eligible task
- * (see completeTask()).
+ * DUAL-WRITE (the user's 'backup' = live Sheet sync): every app task
+ * create/update ALSO writes the original Daily Task tab in its exact
+ * 11 columns (T, TASK, INSTRUCTION, ASSIGN BY, DEPARTMENT, PRIORITY,
+ * DESIGNER, STATUS, OPEN DATE, CLOSE DATE, DESIGNER COMMENT), so the
+ * Sheet stays usable if the app goes off. New tasks take the NEXT TK
+ * number in the Daily Task sequence (read at runtime, never hardcoded)
+ * and App_Tasks.TaskID uses the SAME number — no more T- prefix for
+ * new tasks. App_Tasks.SourceRow records the Daily Task row number;
+ * updates write ONLY that row. Soft delete never touches the Daily
+ * Task row (the old Sheet has no deleted marker; the Recycle Bin is
+ * the record); restore re-syncs it (RecycleBin.gs).
+ * Status map App_Tasks -> Daily Task: In Progress -> 'IN PROCESS',
+ * Completed -> 'COMPLETE', Queued -> '' (blank), Ready to Start -> ''
+ * (blank, not started yet), Paused -> 'IN PROCESS', Skipped -> 'SKIPPED'.
+ * Designer / Assign By are written as NAMES (Users.Name), never emails.
+ * Department is written as the name; App_Tasks.Website holds the code
+ * (Inspire has no code — stored as 'Inspire', see Database.gs).
+ *
+ * Failure behaviour: App_Tasks is written FIRST, Daily Task second.
+ * On create, a Daily failure deletes the just-appended App_Tasks row
+ * (rollback) and throws. On update, a Daily failure restores the
+ * App_Tasks row from the pre-change snapshot (best effort), writes a
+ * FAILED audit row, notifies Super Admins, and throws. Nothing here
+ * trusts a client-supplied email or status.
+ *
+ * Every write is locked (LockService) and version-checked: the caller
+ * passes the version it read; a mismatch throws and the UI must reload.
  */
 
 var TASK_STATUSES = ['Queued', 'Ready to Start', 'In Progress', 'Paused', 'Completed', 'Skipped'];
+var TASK_PRIORITIES = ['P1', 'P2', 'P3', 'P4', 'P5'];
+
+/**
+ * Shared task creation used by createTask() and by approveSlot()
+ * (Slots.gs). f: {title, instructions, website, department, category,
+ * slotId, date, priority, designerEmail, ownerEmail, assignByName,
+ * designerComment}. App_Tasks row first, Daily Task row second; a Daily
+ * failure deletes the App row and throws (see file header). Returns
+ * {ok, id, dailyRow, status}.
+ */
+function createAppTaskRecord_(book, f, user) {
+  var id = nextDailyTaskId_(book);
+  var started = !!f.designerEmail;
+  var openText = started ? todayTextPk_() : '';
+  var now = nowPk_();
+  // Row order is the exact 23-col App_Tasks Sheet layout (Task C).
+  var row = [id, f.title, f.instructions || '', f.website, f.category || '',
+    f.slotId || '', f.date || todayPk_(), f.priority || 'P3',
+    f.designerEmail || '', f.ownerEmail,
+    started ? 'In Progress' : 'Queued', '', openText, '',
+    f.designerComment || '', started ? now : '', '', 0, 1, '', now, now, user.email];
+  var appRow = appendRow_(book, 'App_Tasks', row);
+  var dailyRow;
+  try {
+    dailyRow = appendDailyTaskRow_(book, {
+      id: id, title: f.title, instructions: f.instructions || '',
+      assignBy: f.assignByName, department: f.department,
+      priority: f.priority || 'P3',
+      designerName: f.designerEmail ? userNameByEmail_(book, f.designerEmail) : '',
+      status: started ? 'IN PROCESS' : '', openDate: openText, closeDate: '',
+      designerComment: f.designerComment || ''
+    });
+  } catch (e) {
+    getSheetOrThrow_(book, 'App_Tasks').deleteRow(appRow);
+    logAudit_('Task create rolled back', id, 'Daily Task write failed: ' + e.message);
+    throw new Error('Task could not be saved to the Daily Task sheet: ' + e.message);
+  }
+  setCell_(getSheetOrThrow_(book, 'App_Tasks'), appRow, 'SourceRow', dailyRow);
+  if (started) logTime_('start', id, user.email);
+  logAudit_('Task created', id, 'website=' + f.website + '; daily row=' + dailyRow);
+  logActivity_('Task created', id, user.email);
+  return { ok: true, id: id, dailyRow: dailyRow, status: started ? 'In Progress' : 'Queued' };
+}
 
 function createTask(input) {
-  var user = requirePermission_('task.create', input && input.website);
-  if (!input || !input.title || !input.website) throw new Error('Title and website are required.');
-  if (WEBSITES.indexOf(input.website) === -1) throw new Error('Unknown website.');
+  if (!input || !input.title || !input.department) throw new Error('Title and department are required.');
+  var dept = String(input.department).trim();
+  var website = codeForDepartment_(dept);
+  if (website === undefined) throw new Error('Unknown department.');
+  if (input.priority && TASK_PRIORITIES.indexOf(input.priority) === -1) throw new Error('Unknown priority.');
+  // Website scope is checked with the derived code (Inspire has no code
+  // and is stored as 'Inspire', so it is scoped like any other value).
+  var user = requirePermission_('task.create', website);
+  // Assign By is a NAME from the form dropdown (the Daily Task V
+  // SALE PERSON list, Settings.gs listSalePersons); the chosen name
+  // is written to Daily Task unchanged. It resolves to an owner email
+  // only when it matches a Users member — a sale person who has no
+  // Users account (e.g. 'Maham Khalid') keeps the caller as owner.
+  var ownerEmail = user.email, assignByName = user.name || user.email;
+  if (input.assignBy) {
+    assignByName = String(input.assignBy).trim();
+    var member = findUserByName_(assignByName);
+    if (member) { ownerEmail = member.email; assignByName = member.name; }
+  }
+  var designerEmail = '';
+  if (input.designer) {
+    var designer = getCallerRecordByEmail_(input.designer);
+    if (!designer || designer.role !== 'Designer' || !designer.active) {
+      throw new Error('Designer must be an active Designer.');
+    }
+    designerEmail = designer.email;
+  }
   return withSheetLock_(function () {
     var book = openBook_();
-    var id = nextId_(book, 'App_Tasks', 'T-');
-    // Row order is the exact 23-col App_Tasks Sheet layout (Task C).
-    // New tasks fill only the application fields; the historical fields
-    // (OriginalStatus/OpenDate/CloseDate/DesignerComment/SourceRow) stay
-    // blank, SlotID stays '' unless the task comes from a slot, and
-    // ActualStart/CompletedAt stay '' until Start/Complete record them.
-    var row = [id, input.title, input.instructions || '', input.website,
-      input.category || '', '', input.date || todayPk_(),
-      input.priority || 'P3', input.designer || '', user.email, 'Queued',
-      '', '', '', '', '', '', 0, 1, '', nowPk_(), nowPk_(), user.email];
-    appendRow_(book, 'App_Tasks', row);
-    logAudit_('Task created', id, 'website=' + input.website);
-    logActivity_('Task created', id, user.email);
-    return { ok: true, id: id };
+    // Optional slot link: the slot must be a Booked slot with no live
+    // task yet; it is linked to the new task below.
+    var slotId = '';
+    if (input.slotId) {
+      var slot = findAppSlot_(book, input.slotId);
+      if (!slot) throw new Error('Slot not found.');
+      if (slot.Status !== 'Booked') throw new Error('Only a Booked slot can be linked to a task.');
+      var linked = readTab_(book, 'App_Tasks').filter(function (t) {
+        return String(t.SlotID || '') === String(input.slotId) && String(t.Status || '') !== 'Deleted';
+      });
+      if (linked.length) throw new Error('That slot already has a task.');
+      slotId = input.slotId;
+    }
+    if (designerEmail && designerHasInProgress_(book, designerEmail, null)) {
+      throw new Error('Designer already has a task In Progress.');
+    }
+    var created = createAppTaskRecord_(book, {
+      title: input.title, instructions: input.instructions, website: website,
+      department: dept, category: input.category || '', slotId: slotId,
+      date: input.date, priority: input.priority, designerEmail: designerEmail,
+      ownerEmail: ownerEmail, assignByName: assignByName,
+      designerComment: input.designerComment || ''
+    }, user);
+    if (slotId) {
+      var slotSheet = getSheetOrThrow_(book, 'App_Slots');
+      setCell_(slotSheet, slot._row, 'TaskID', created.id);
+    }
+    if (designerEmail) notifyUser_(designerEmail, 'New task: ' + input.title, created.id);
+    return created;
   });
 }
 
 function updateTask(id, patch, expectedVersion) {
   if (!id) throw new Error('Task id is required.');
   var user = requireAuthorisedUser_();
+  if (patch.department !== undefined && codeForDepartment_(patch.department) === undefined) {
+    throw new Error('Unknown department.');
+  }
+  if (patch.priority !== undefined && TASK_PRIORITIES.indexOf(patch.priority) === -1) {
+    throw new Error('Unknown priority.');
+  }
   return withSheetLock_(function () {
     var book = openBook_();
     var rec = findAppTask_(book, id);
@@ -61,21 +175,38 @@ function updateTask(id, patch, expectedVersion) {
     checkVersion_(rec, expectedVersion);
     var sheet = getSheetOrThrow_(book, 'App_Tasks');
     var updates = { Title: patch.title, Instructions: patch.instructions,
-      Category: patch.category, ScheduledDate: patch.date };
+      Category: patch.category, ScheduledDate: patch.date,
+      DesignerComment: patch.designerComment };
+    if (patch.department !== undefined) updates['Website'] = codeForDepartment_(patch.department);
+    if (patch.priority !== undefined) updates['Priority'] = patch.priority;
     applyUpdates_(sheet, rec._row, updates, appTaskColumns_());
     bumpVersion_(sheet, rec._row, rec.version);
+    syncTaskOrRollback_(book, rec);
     // Record-level history (Task H): previous -> updated values in the
     // audit detail, so a bad edit can be reversed from Activity_Log.
-    logAudit_('Task updated', id, changeDetail_([
+    // Only fields actually being changed are listed (an untouched
+    // field must not log a false 'old -> ""' change).
+    var changes = [
       ['Title', rec.title, patch.title],
       ['Instructions', rec.instructions, patch.instructions],
       ['Category', rec.category, patch.category],
-      ['ScheduledDate', rec.scheduledDate, patch.date]
-    ]));
+      ['ScheduledDate', rec.scheduledDate, patch.date],
+      ['DesignerComment', rec.designerComment, patch.designerComment]
+    ];
+    if (patch.department !== undefined) changes.push(['Website', rec.website, updates['Website']]);
+    if (patch.priority !== undefined) changes.push(['Priority', rec.priority, patch.priority]);
+    logAudit_('Task updated', id, changeDetail_(changes));
     return { ok: true, version: rec.version + 1 };
   });
 }
 
+/**
+ * Workflow v2: assigning a designer STARTS the task (no approval gate).
+ * Queued / Ready to Start + designer -> 'In Progress', Open Date and
+ * ActualStart set now (only when blank — a re-assign keeps the original
+ * Open Date). An In Progress task keeps its status and dates and only
+ * changes designer. A Paused task keeps Paused. Finished tasks refuse.
+ */
 function assignDesigner(taskId, designerEmail, expectedVersion) {
   var user = requirePermission_('task.assign');
   return withSheetLock_(function () {
@@ -83,33 +214,52 @@ function assignDesigner(taskId, designerEmail, expectedVersion) {
     var rec = findAppTask_(book, taskId);
     if (!rec) throw new Error('Task not found.');
     if (!hasWebsiteAccess_(user, rec.website, 'task.assign')) throw new Error('Access denied.');
-    // Empty designerEmail clears the assignment (the UI's 'Unassigned'
-    // option). A non-empty assignee must be an active Designer in Users.
+    if (['Completed', 'Skipped', 'Deleted'].indexOf(rec.status) !== -1) {
+      throw new Error('A finished task cannot be reassigned.');
+    }
     var designer = null;
     if (designerEmail) {
       designer = getCallerRecordByEmail_(designerEmail);
       if (!designer || designer.role !== 'Designer' || !designer.active) {
         throw new Error('Assignee must be an active Designer.');
       }
+      if (designerHasInProgress_(book, designerEmail, taskId)) {
+        throw new Error('Designer already has a task In Progress.');
+      }
     }
     checkVersion_(rec, expectedVersion);
     var sheet = getSheetOrThrow_(book, 'App_Tasks');
-    var oldDesigner = rec.designer;
+    var oldDesigner = rec.designer, oldStatus = rec.status;
+    var newStatus = rec.status;
+    var newOpen = rec.openDate, newStart = rec.actualStart;
+    if (designerEmail && (rec.status === 'Queued' || rec.status === 'Ready to Start')) {
+      newStatus = 'In Progress';
+      if (!newOpen) newOpen = todayTextPk_();
+      if (!newStart) newStart = nowPk_();
+    }
     setCell_(sheet, rec._row, 'Designer', designerEmail || '');
-    if (rec.status === 'Ready to Start') setCell_(sheet, rec._row, 'Status', 'Queued');
+    if (newStatus !== oldStatus) setCell_(sheet, rec._row, 'Status', newStatus);
+    if (newOpen !== rec.openDate) setCell_(sheet, rec._row, 'OpenDate', newOpen);
+    if (newStart !== rec.actualStart) setCell_(sheet, rec._row, 'ActualStart', newStart);
     bumpVersion_(sheet, rec._row, rec.version);
+    syncTaskOrRollback_(book, rec);
     logAudit_(designerEmail ? 'Designer assigned' : 'Designer unassigned', taskId,
       changeDetail_([['Designer', oldDesigner, designerEmail || ''],
-        ['Status', rec.status, rec.status === 'Ready to Start' ? 'Queued' : rec.status]]));
+        ['Status', oldStatus, newStatus],
+        ['OpenDate', rec.openDate, newOpen]]));
+    if (newStatus === 'In Progress' && oldStatus !== 'In Progress') {
+      logTime_('start', taskId, user.email);
+      if (designerEmail) notifyUser_(designerEmail, 'New task: ' + rec.title, taskId);
+    }
     selectNextTaskForDesigner_(oldDesigner);
     selectNextTaskForDesigner_(designerEmail);
-    return { ok: true, version: rec.version + 1 };
+    return { ok: true, version: rec.version + 1, status: newStatus };
   });
 }
 
 function updatePriority(taskId, priority, expectedVersion) {
   var user = requirePermission_('task.priority');
-  if (['P1', 'P2', 'P3', 'P4'].indexOf(priority) === -1) throw new Error('Unknown priority.');
+  if (TASK_PRIORITIES.indexOf(priority) === -1) throw new Error('Unknown priority.');
   return withSheetLock_(function () {
     var book = openBook_();
     var rec = findAppTask_(book, taskId);
@@ -119,6 +269,7 @@ function updatePriority(taskId, priority, expectedVersion) {
     var sheet = getSheetOrThrow_(book, 'App_Tasks');
     setCell_(sheet, rec._row, 'Priority', priority);
     bumpVersion_(sheet, rec._row, rec.version);
+    syncTaskOrRollback_(book, rec);
     logAudit_('Priority updated', taskId, changeDetail_([['Priority', rec.priority, priority]]));
     return { ok: true, version: rec.version + 1 };
   });
@@ -157,11 +308,16 @@ function startTask_(book, rec, user, expectedVersion) {
     throw new Error('Access denied.');
   }
   if (!hasPermission_(user, 'task.start', rec.website)) throw new Error('Access denied.');
+  if (designerHasInProgress_(book, rec.designer, rec.id)) {
+    throw new Error('Designer already has a task In Progress.');
+  }
   checkVersion_(rec, expectedVersion);
   var sheet = getSheetOrThrow_(book, 'App_Tasks');
   setCell_(sheet, rec._row, 'Status', 'In Progress');
   setCell_(sheet, rec._row, 'ActualStart', nowPk_()); // real start time, only on Start
+  if (!rec.openDate) setCell_(sheet, rec._row, 'OpenDate', todayTextPk_());
   bumpVersion_(sheet, rec._row, rec.version);
+  syncTaskOrRollback_(book, rec);
   logTime_('start', rec.id, user.email);
   logAudit_('Task started', rec.id, changeDetail_([['Status', rec.status, 'In Progress'],
     ['ActualStart', rec.actualStart, nowPk_()]]));
@@ -188,6 +344,7 @@ function pauseTask_(book, rec, user, expectedVersion) {
   stopElapsed_(sheet, rec);
   setCell_(sheet, rec._row, 'Status', 'Paused');
   bumpVersion_(sheet, rec._row, rec.version);
+  syncTaskOrRollback_(book, rec); // Open Date is kept; Daily status stays 'IN PROCESS'
   logTime_('pause', rec.id, user.email);
   logAudit_('Task paused', rec.id, changeDetail_([['Status', rec.status, 'Paused']]));
   return { ok: true, version: rec.version + 1 };
@@ -207,6 +364,7 @@ function resumeTask(taskId, expectedVersion) {
     var sheet = getSheetOrThrow_(book, 'App_Tasks');
     setCell_(sheet, rec._row, 'Status', 'Ready to Start');
     bumpVersion_(sheet, rec._row, rec.version);
+    syncTaskOrRollback_(book, rec); // Open Date is kept; Daily status goes blank until Start
     logAudit_('Task resumed (Ready to Start)', rec.id, changeDetail_([['Status', rec.status, 'Ready to Start']]));
     return { ok: true, version: rec.version + 1 };
   });
@@ -234,7 +392,9 @@ function completeTask_(book, rec, user, expectedVersion) {
   var completedAt = nowPk_();
   setCell_(sheet, rec._row, 'Status', 'Completed');
   setCell_(sheet, rec._row, 'CompletedAt', completedAt);
+  setCell_(sheet, rec._row, 'CloseDate', todayTextPk_()); // Daily Task CLOSE DATE, Sheet text format
   bumpVersion_(sheet, rec._row, rec.version);
+  syncTaskOrRollback_(book, rec);
   logTime_('complete', rec.id, user.email);
   logAudit_('Task completed', rec.id, changeDetail_([['Status', rec.status, 'Completed'],
     ['CompletedAt', rec.completedAt, completedAt]]));
@@ -248,6 +408,227 @@ function completeTask_(book, rec, user, expectedVersion) {
     notifyUser_(next.designer, 'Next task ready: ' + next.title, next.id);
   }
   return { ok: true, version: rec.version + 1, completedAt: completedAt, nextTaskId: next ? next.id : null };
+}
+
+// ---- Dual-write: App_Tasks <-> original Daily Task tab (Workflow v2) ----
+
+/** Next task ID in the Daily Task sequence: max existing TK number + 1,
+ * read live at runtime (never hardcoded — the next unused number after
+ * TK-2229 is TK-2230, but the Sheet is the authority, not this note).
+ * The 873 ID-only stubs count too: they hold TK numbers, so skipping
+ * them would collide. Format is 4 digits (TK-0001 style). */
+function nextDailyTaskId_(book) {
+  var sheet = getSheetOrThrow_(book, 'Daily Task');
+  var lastRow = sheet.getLastRow();
+  var max = 0;
+  if (lastRow >= 2) {
+    var values = sheet.getRange(2, 1, lastRow - 1, 1).getDisplayValues();
+    values.forEach(function (r) {
+      var m = String(r[0] || '').trim().match(/^TK-(\d+)$/);
+      if (m) max = Math.max(max, parseInt(m[1], 10));
+    });
+  }
+  return 'TK-' + String(max + 1).padStart(4, '0');
+}
+
+/** App_Tasks status -> Daily Task STATUS text. Queued / Ready to Start
+ * have no started state yet, so they stay blank (never auto-activated);
+ * Paused keeps 'IN PROCESS' because the work did start. */
+function appStatusToDaily_(status) {
+  var map = { 'In Progress': 'IN PROCESS', 'Completed': 'COMPLETE',
+    'Skipped': 'SKIPPED', 'Paused': 'IN PROCESS' };
+  return map[status] || '';
+}
+
+/** Users.Name for an email (Daily Task holds names, never emails).
+ * An input that is already a name (no '@', e.g. a historical value)
+ * passes through unchanged; an unknown email falls back to itself. */
+function userNameByEmail_(book, email) {
+  if (!email) return '';
+  if (String(email).indexOf('@') === -1) return String(email);
+  var users = readUsersTab_();
+  for (var i = 0; i < users.length; i++) {
+    if (String(users[i].email || '').toLowerCase() === String(email).toLowerCase()) {
+      return users[i].name || email;
+    }
+  }
+  return email;
+}
+
+/** Active user record by display name (Assign By dropdown sends names). */
+function findUserByName_(name) {
+  if (!name) return null;
+  var want = String(name).trim().toLowerCase();
+  var users = readUsersTab_();
+  for (var i = 0; i < users.length; i++) {
+    if (users[i].active && String(users[i].name || '').trim().toLowerCase() === want) return users[i];
+  }
+  return null;
+}
+
+/** Daily Task row values in the exact 11-column order. */
+function dailyTaskRowValues_(f) {
+  return [f.id, f.title, f.instructions, f.assignBy, f.department,
+    f.priority, f.designerName, f.status, f.openDate, f.closeDate,
+    f.designerComment];
+}
+
+function appendDailyTaskRow_(book, fields) {
+  var sheet = getSheetOrThrow_(book, 'Daily Task');
+  sheet.appendRow(dailyTaskRowValues_(fields));
+  return sheet.getLastRow();
+}
+
+/** Sheet row number of a Daily Task row by its T value, or 0. */
+function findDailyTaskRow_(book, id) {
+  var sheet = getSheetOrThrow_(book, 'Daily Task');
+  var lastRow = sheet.getLastRow();
+  if (lastRow < 2) return 0;
+  var values = sheet.getRange(2, 1, lastRow - 1, 1).getDisplayValues();
+  for (var i = 0; i < values.length; i++) {
+    if (String(values[i][0] || '').trim() === String(id).trim()) return i + 2;
+  }
+  return 0;
+}
+
+/** Overwrite one Daily Task row by heading (never by position). */
+function writeDailyTaskRow_(book, row, fields) {
+  var sheet = getSheetOrThrow_(book, 'Daily Task');
+  var headings = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getDisplayValues()[0];
+  var values = dailyTaskRowValues_(fields);
+  DAILY_TASK_HEADINGS.forEach(function (h, i) {
+    var col = headings.indexOf(h) + 1;
+    if (col < 1) throw new Error('Daily Task column not found: ' + h);
+    sheet.getRange(row, col).setValue(values[i]);
+  });
+}
+
+/** App_Tasks record -> Daily Task field values. */
+function appTaskToDailyFields_(book, rec) {
+  return {
+    id: rec.id, title: rec.title, instructions: rec.instructions,
+    assignBy: userNameByEmail_(book, rec.owner),
+    department: deptForWebsite_(rec.website),
+    priority: rec.priority,
+    designerName: rec.designer ? userNameByEmail_(book, rec.designer) : '',
+    status: appStatusToDaily_(rec.status),
+    openDate: rec.openDate || '', closeDate: rec.closeDate || '',
+    designerComment: rec.designerComment || ''
+  };
+}
+
+/**
+ * Mirror one App_Tasks record into its Daily Task row. Trusts
+ * App_Tasks.SourceRow only after verifying that row still holds this
+ * task's ID; otherwise finds the row by T value; appends one (and
+ * records SourceRow) when no Daily row exists yet (pre-v2 tasks).
+ * Writes ONLY that task's row — never a bulk rewrite.
+ */
+function syncTaskToDaily_(book, rec) {
+  var row = 0;
+  if (rec.sourceRow) {
+    var sheet = getSheetOrThrow_(book, 'Daily Task');
+    var t = sheet.getRange(Number(rec.sourceRow), 1).getDisplayValue();
+    if (String(t).trim() === String(rec.id).trim()) row = Number(rec.sourceRow);
+  }
+  if (!row) row = findDailyTaskRow_(book, rec.id);
+  if (!row) {
+    row = appendDailyTaskRow_(book, appTaskToDailyFields_(book, rec));
+    setCell_(getSheetOrThrow_(book, 'App_Tasks'), rec._row, 'SourceRow', row);
+    return row;
+  }
+  var fields = appTaskToDailyFields_(book, rec);
+  // Preserve the Assign By name already in the Daily row (the sale
+  // person chosen at create time). App_Tasks stores only the owner
+  // email, so re-deriving the name from the owner here would
+  // overwrite e.g. 'Maham Khalid' with the owner's Users name.
+  try {
+    var dSheet = getSheetOrThrow_(book, 'Daily Task');
+    var dHeadings = dSheet.getRange(1, 1, 1, dSheet.getLastColumn()).getDisplayValues()[0];
+    var abCol = dHeadings.indexOf('ASSIGN BY') + 1;
+    if (abCol > 0) {
+      var existing = dSheet.getRange(row, abCol).getDisplayValue();
+      if (String(existing || '').trim()) fields.assignBy = String(existing).trim();
+    }
+  } catch (e) { /* keep the derived name */ }
+  writeDailyTaskRow_(book, row, fields);
+  return row;
+}
+
+/**
+ * After an App_Tasks write, mirror to Daily Task; on mirror failure,
+ * restore the App_Tasks row from the pre-change snapshot (best effort),
+ * log a FAILED audit row, alert Super Admins, and throw so the client
+ * shows the failure. The App and the Sheet never silently diverge.
+ * Called with the PRE-change normalised record (rec).
+ */
+function syncTaskOrRollback_(book, oldRec) {
+  var updated = findAppTask_(book, oldRec.id) || oldRec;
+  try {
+    syncTaskToDaily_(book, updated);
+  } catch (e) {
+    try { restoreAppTaskRow_(book, oldRec); } catch (ignored) { /* keep the original error */ }
+    logAudit_('Daily Task sync failed', oldRec.id, e.message);
+    try { notifySuperAdmins_('Daily Task sync failed for ' + oldRec.id + ': ' + e.message, oldRec.id); } catch (ignored2) { /* never mask the sync error */ }
+    throw new Error('The Daily Task sheet could not be updated, so the change was rolled back: ' + e.message);
+  }
+}
+
+/** Write a normalised App_Tasks record back over its row (rollback). */
+function restoreAppTaskRow_(book, rec) {
+  var sheet = getSheetOrThrow_(book, 'App_Tasks');
+  var updates = {};
+  appTaskColumns_().forEach(function (col) {
+    updates[col] = snapshotValueForColumn_(rec, col);
+  });
+  applyUpdates_(sheet, rec._row, updates, appTaskColumns_());
+}
+
+function snapshotValueForColumn_(rec, col) {
+  if (col === 'TaskID') return rec.id;
+  if (col === 'ScheduledDate') return rec.scheduledDate;
+  if (col === 'SlotID') return rec.slotId;
+  var key = col.charAt(0).toLowerCase() + col.slice(1);
+  var v = rec[key];
+  return v === undefined || v === null ? '' : v;
+}
+
+/** True when the designer already has a DIFFERENT task In Progress. */
+function designerHasInProgress_(book, designerEmail, exceptId) {
+  if (!designerEmail) return false;
+  var rows = readTab_(book, 'App_Tasks');
+  for (var i = 0; i < rows.length; i++) {
+    if (String(rows[i].Designer || '') === String(designerEmail) &&
+        String(rows[i].TaskID || '') !== String(exceptId || '') &&
+        String(rows[i].Status || '') === 'In Progress') return true;
+  }
+  return false;
+}
+
+/** One App_Slots row by SlotID, or null. */
+function findAppSlot_(book, slotId) {
+  var rows = readTab_(book, 'App_Slots');
+  for (var i = 0; i < rows.length; i++) {
+    if (String(rows[i].SlotID || '') === String(slotId)) return rows[i];
+  }
+  return null;
+}
+
+/** Admin repair: re-mirror one task's Daily Task row from App_Tasks
+ * (used after a failed sync, or for a pre-v2 task with no Daily row).
+ * Never rewrites history rows in bulk — one task only. */
+function repairDailySync(taskId) {
+  var user = requirePermission_('task.edit.all');
+  if (!taskId) throw new Error('Task id is required.');
+  return withSheetLock_(function () {
+    var book = openBook_();
+    var rec = findAppTask_(book, taskId);
+    if (!rec) throw new Error('Task not found.');
+    if (!hasWebsiteAccess_(user, rec.website, 'task.edit.all')) throw new Error('Access denied.');
+    var row = syncTaskToDaily_(book, rec);
+    logAudit_('Daily Task sync repaired', taskId, 'daily row=' + row);
+    return { ok: true, dailyRow: row };
+  });
 }
 
 // ---- helpers (shared with Slots.gs / Queue.gs) ----
@@ -293,7 +674,11 @@ function findAppTask_(book, id) {
 function normaliseTask_(r) {
   return {
     id: r.TaskID, title: r.Title, instructions: r.Instructions, owner: r.Owner,
-    website: r.Website, category: r.Category, scheduledDate: r.ScheduledDate,
+    // Display/filter value is the canonical code, so historical rows
+    // stored with a legacy grid alias ('YB') filter under 'YSB' like
+    // new rows do. Server permission checks use the stored value
+    // (Auth.gs canonicalises it the same way).
+    website: canonicalCode_(r.Website), category: r.Category, scheduledDate: r.ScheduledDate,
     date: r.ScheduledDate, priority: r.Priority,
     designer: r.Designer, status: r.Status,
     originalStatus: r.OriginalStatus, openDate: r.OpenDate, closeDate: r.CloseDate,

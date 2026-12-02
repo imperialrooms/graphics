@@ -25,16 +25,17 @@
   <div id="view"></div>
 </main>
 <dialog id="modal"><h2 id="formTitle"></h2>
-  <form id="form">
-    <label>Task title<input name="title" required maxlength="120"></label>
-    <label>Website<select name="brand"><option>YB</option><option>OXF</option><option>IR</option><option>MB</option><option>RP</option></select></label>
-    <label>Category<select name="category"><option>Sale banners</option><option>Email campaign</option><option>Blog images</option><option>Listing images</option></select></label>
-    <label>Slot date<input name="date" type="date" required></label>
-    <label>Priority<select name="priority"><option>P2</option><option>P1</option><option>P3</option><option>P4</option></select></label>
-    <label>Assigned designer<select name="designer" id="designerSelect"><option value="">Unassigned</option></select></label>
-    <label class="wide">Instructions<textarea name="instructions" required></textarea></label>
-    <div class="wide toolbar"><button type="submit" class="primary">Save</button><button type="button" onclick="document.getElementById('modal').close()">Cancel</button></div>
-  </form>
+  <!-- Workflow v2: the form fields are built by openForm() in
+       Scripts.html (task / slot / month kinds have different fields).
+       Nothing here is static any more. -->
+  <form id="form"></form>
+</dialog>
+<!-- Book a slot cell (Workflow v2): click an empty calendar cell, enter
+     a title, confirm. A filled cell is refused server-side. -->
+<dialog id="bookDialog"><h2>Book this slot</h2>
+  <p id="bookWhen" class="muted"></p>
+  <label>Title<input id="bookTitle" maxlength="120" required></label>
+  <div class="toolbar"><button type="button" class="primary" onclick="doBook()">Book</button><button type="button" onclick="document.getElementById('bookDialog').close()">Cancel</button></div>
 </dialog>
 <!-- In-app confirmation dialog (Task H fix, 2 Dec 2026): native confirm()
      never appears in the Apps Script HTML Service iframe / cloud browser,

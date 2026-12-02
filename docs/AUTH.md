@@ -23,7 +23,9 @@ disabled, removed or demoted (`Settings.gs`:
 
 Roles: Super Admin, Admin, Manager, Task Owner, Designer, plus custom
 roles stored in the Roles tab (`Permissions.gs`). Website/brand scope
-is YB, OXF, IR, MB, RP (configuration only): view and edit are
+is IMP, OXF, YSB, MLB, RP (canonical codes, user decision 2 Dec 2026;
+the Slot tab's grid headers still read YB/IR/MB — grid labels only,
+mapped at the grid boundary): view and edit are
 separate lists per user, and every server function checks both the
 permission and the brand.
 

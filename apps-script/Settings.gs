@@ -129,6 +129,39 @@ function listDesigners() {
   }).map(function (u) { return { email: u.email, name: u.name || u.email }; });
 }
 
+// Workflow v2: every active member (email + name) for showing names
+// instead of emails in the task list. Any authorised user may call
+// it; it returns no roles, permissions or other account details.
+function listMembers() {
+  requireAuthorisedUser_();
+  return readUsersTab_().filter(function (u) {
+    return u.active;
+  }).map(function (u) { return { email: u.email, name: u.name || u.email }; });
+}
+
+// Sale persons for the task form's Assign By dropdown — the Daily
+// Task tab's V-column list (protected range V1:Y14, header
+// 'SALE PERSON'), read live at runtime so the team can maintain it
+// in the Sheet without a code change. Falls back to the list verified
+// 2 Dec 2026 only when the read fails or the column is empty.
+var SALE_PERSONS_FALLBACK_ = ['Miss Annie', 'Rizwana Nasir', 'Maham Khalid',
+  'Abubakar', 'Zeeshan', 'Arslan', 'Muzamil', 'Sharjeel', 'Usman'];
+function salePersons_(book) {
+  try {
+    var sheet = book.getSheetByName('Daily Task');
+    if (!sheet) return SALE_PERSONS_FALLBACK_.slice();
+    var values = sheet.getRange(2, 22, 19, 1).getDisplayValues(); // V2:V20
+    var names = values.map(function (r) { return String(r[0] || '').trim(); }).filter(Boolean);
+    return names.length ? names : SALE_PERSONS_FALLBACK_.slice();
+  } catch (e) {
+    return SALE_PERSONS_FALLBACK_.slice();
+  }
+}
+function listSalePersons() {
+  requireAuthorisedUser_();
+  return salePersons_(openBook_());
+}
+
 function addUser(input) {
   requirePermission_('user.create');
   if (!input || !input.email || !input.role) throw new Error('Email and role are required.');

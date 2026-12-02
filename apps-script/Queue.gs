@@ -17,7 +17,7 @@
  * resume after urgent work, in queue order.
  */
 
-var PRIORITY_ORDER = { 'P1': 1, 'P2': 2, 'P3': 3, 'P4': 4 };
+var PRIORITY_ORDER = { 'P1': 1, 'P2': 2, 'P3': 3, 'P4': 4, 'P5': 5 };
 
 function queueComparator_(a, b) {
   // A manager reorder (QueueOrder > 0, see reorderQueue) wins over
@@ -145,6 +145,11 @@ function markUrgent(taskId, expectedVersion) {
     setCell_(sheet, rec._row, 'Priority', 'P1');
     setCell_(sheet, rec._row, 'Status', 'Ready to Start');
     bumpVersion_(sheet, rec._row, rec.version);
+    // Workflow v2: the urgent task's Priority + Status change is mirrored
+    // to Daily Task before any notification fires (a failed mirror rolls
+    // the urgent task back; the tasks paused above keep 'IN PROCESS' in
+    // Daily Task, so their mirror does not change).
+    syncTaskOrRollback_(book, rec);
     logAudit_('Urgent override', rec.id, 'designer=' + rec.designer);
     notifyUser_(rec.owner, 'URGENT: ' + rec.title, rec.id);
     notifyUser_(rec.designer, 'URGENT: ' + rec.title, rec.id);

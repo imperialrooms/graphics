@@ -26,9 +26,13 @@
  * SourceRow, CreatedAt, UpdatedAt, UpdatedBy. Code must use those exact
  * strings — readTab_() keys rows by the exact heading, it never renames. The
  * original Daily Task tab is the historical source of truth and is never
- * deleted, replaced or overwritten. A controlled sync (Task C) mirrors
- * approved changes between Daily Task and App_Tasks; direct edits to
- * App_Tasks do not rewrite history rows.
+ * deleted, replaced or overwritten. Workflow v2 (2 Dec 2026): every app
+ * task create/update ALSO mirrors its row into Daily Task in the exact
+ * 11-column format (dual-write, Tasks.gs syncTaskToDaily_()) — the
+ * user's 'backup' is this live Sheet sync, so the Sheet stays usable
+ * if the app goes off. Soft delete never touches the Daily Task row;
+ * restore re-syncs it. Historical rows are only ever touched through
+ * their own task's sync, never in bulk.
  *
  * Concurrency: every write goes through withSheetLock_() (LockService
  * SCRIPT lock, 30 s — a standalone Apps Script project has no document,
@@ -43,6 +47,70 @@
 var DAILY_TASK_HEADINGS = ['T', 'TASK', 'INSTRUCTION', 'ASSIGN BY', 'DEPARTMENT',
   'PRIORITY', 'DESIGNER', 'STATUS', 'OPEN DATE', 'CLOSE DATE', 'DESIGNER COMMENT'];
 var STATUS_MAP = { 'COMPLETE': 'Completed', 'IN PROCESS': 'In Progress', 'SKIPPED': 'Skipped' };
+
+/** Department names (Daily Task) <-> website codes (App_Tasks).
+ * CANONICAL codes, decided by the user 2 Dec 2026 (overrides the
+ * Sheet's X-list legacy values MOON, ASP, SUP, BL, HAFA, which are
+ * NOT used): IMP=Imperial, OXF=Oxford, YSB=Yorkshire, MLB=Moonlight,
+ * RP=Rugs Pile. Inspire has NO code — it is stored as the literal
+ * value 'Inspire' in App_Tasks.Website (see FIX_NOTES_WF2.md §15);
+ * do not invent a code for it. A blank Website means a blank
+ * department (historical rows with no department). */
+var DEPARTMENTS_ = ['Imperial', 'Yorkshire', 'Oxford', 'Moonlight', 'Rugs Pile', 'Inspire'];
+var DEPT_TO_CODE_ = { 'Imperial': 'IMP', 'Yorkshire': 'YSB', 'Oxford': 'OXF',
+  'Moonlight': 'MLB', 'Rugs Pile': 'RP', 'Inspire': 'Inspire' };
+var CODE_TO_DEPT_ = { 'IMP': 'Imperial', 'YSB': 'Yorkshire', 'OXF': 'Oxford',
+  'MLB': 'Moonlight', 'RP': 'Rugs Pile', 'Inspire': 'Inspire' };
+/** Grid-header aliases (live Slot tab column labels) -> canonical
+ * codes. The Slot calendar's headers still read YB, OXF, IR, MB, RP
+ * — the Sheet is mirrored as-is, never relabelled. These aliases live
+ * ONLY at the grid boundary (Slots.gs): a booked cell's stored Website
+ * is always the canonical code, and historical rows holding a legacy
+ * code still resolve on READ (deptForWebsite_ / hasWebsiteAccess_).
+ * Never write a legacy code as a stored Website value. */
+var GRID_ALIAS_ = { 'YB': 'YSB', 'IR': 'IMP', 'MB': 'MLB', 'OXF': 'OXF', 'RP': 'RP' };
+/** One code (canonical or legacy grid alias) -> canonical code. */
+function canonicalCode_(code) {
+  if (!code) return '';
+  var c = String(code).trim();
+  if (GRID_ALIAS_.hasOwnProperty(c)) return GRID_ALIAS_[c];
+  return c;
+}
+/** Canonical codes for one grid site label: a single column ('MB'),
+ * a group column ('YB, OXF' / '(IR, MB)'), or 'All Websites' (['*']).
+ * Canonical codes pass through unchanged. */
+function gridLabelToCodes_(label) {
+  var l = String(label || '').trim();
+  if (!l) return [];
+  if (l === 'All Websites') return ['*'];
+  return l.replace(/[()]/g, '').split(',').map(function (s) {
+    return canonicalCode_(s);
+  }).filter(Boolean);
+}
+/** Canonical stored Website for a booked grid cell: single columns
+ * keep their code ('MB' -> 'MLB'); group columns keep the canonical
+ * group ('YB, OXF' -> 'YSB, OXF'); 'All Websites' -> '*'. */
+function canonicalWebsiteForGridSite_(label) {
+  var codes = gridLabelToCodes_(label);
+  if (!codes.length) return '';
+  if (codes[0] === '*') return '*';
+  return codes.join(', ');
+}
+/** Comparison key for a site label (grid label or stored value):
+ * canonical codes joined by ',' — 'YB, OXF' and 'YSB, OXF' are the
+ * same column; 'MB' and 'MLB' are the same column. */
+function canonicalSiteKey_(label) {
+  return gridLabelToCodes_(label).join(',');
+}
+function deptForWebsite_(website) {
+  if (!website) return '';
+  return CODE_TO_DEPT_[canonicalCode_(website)] || '';
+}
+function codeForDepartment_(department) {
+  if (!department) return undefined;
+  var d = String(department).trim();
+  return DEPT_TO_CODE_.hasOwnProperty(d) ? DEPT_TO_CODE_[d] : undefined;
+}
 
 function openBook_() {
   var id = PropertiesService.getScriptProperties().getProperty('GRAPHICS_SHEET_ID');
@@ -137,4 +205,11 @@ function nowPk_() {
 }
 function todayPk_() {
   return Utilities.formatDate(new Date(), 'Asia/Karachi', 'yyyy-MM-dd');
+}
+/** Sheet-style date text for Daily Task OPEN DATE / CLOSE DATE, e.g.
+ * 'Tuesday, Dec 2' — the same text format the historical rows use
+ * ('Thursday, Jul 17', 'Saturday, Dec 30'). Workflow v2 writes this
+ * when a designer is assigned (open) and when a task completes (close). */
+function todayTextPk_() {
+  return Utilities.formatDate(new Date(), 'Asia/Karachi', 'EEEE, MMM d');
 }

@@ -99,18 +99,31 @@ function effectivePermissions_(user) {
   return Object.keys(out);
 }
 
-/** Website/brand scope: a permission only counts on brands the user may use. */
+/** Website/brand scope: a permission only counts on brands the user may use.
+ * The record's website is canonicalised first (a legacy grid alias
+ * such as 'YB' reads as 'YSB'; a group value such as 'YSB, OXF'
+ * passes when the user may view ANY of its codes; '*' means all
+ * websites), and the user's own lists are canonicalised the same way,
+ * so historical rows written with legacy codes stay visible. */
 function hasWebsiteAccess_(user, website, permission) {
   if (!website) return true;
+  var w = String(website).trim();
+  if (w === '*') return true;
   var brands = user.websites || [];
   if (brands.indexOf('*') !== -1) return true;
   var isEdit = ['task.create', 'task.assign', 'task.priority', 'task.start', 'task.complete',
-     'task.urgent', 'slot.create', 'slot.approve', 'task.edit.own', 'task.edit.all',
+     'task.urgent', 'slot.create', 'slot.book', 'slot.approve', 'task.edit.own', 'task.edit.all',
      'slot.edit.own', 'slot.edit.all'].indexOf(permission) !== -1;
   // View permissions need view access; edit permissions need edit access.
   // The Users tab stores websitesView / websitesEdit lists; '*' means all.
-  var list = isEdit ? (user.websitesEdit || brands) : (user.websitesView || brands);
-  return list.indexOf('*') !== -1 || list.indexOf(website) !== -1;
+  var list = (isEdit ? (user.websitesEdit || brands) : (user.websitesView || brands))
+    .map(function (c) { return canonicalCode_(c); });
+  if (list.indexOf('*') !== -1) return true;
+  var codes = gridLabelToCodes_(w);
+  for (var i = 0; i < codes.length; i++) {
+    if (list.indexOf(codes[i]) !== -1) return true;
+  }
+  return false;
 }
 
 function isSuperAdmin_(user) {

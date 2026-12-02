@@ -6,21 +6,25 @@
  * permissions stored in the Roles / Permissions tabs — never hardcoded in
  * the client. The demo's permission names are preserved so the production
  * UI can reuse the same menus:
- *   slot.view, slot.create, slot.approve, task.view, task.create,
+ *   slot.view, slot.create, slot.book, slot.approve, task.view, task.create,
  *   task.assign, task.priority, task.start, task.complete, task.urgent,
  *   report.view, user.manage, audit.view, trash.restore, backup.export
  * plus, in production: slot.edit.own, slot.edit.all, task.edit.own,
  * task.edit.all, slot.delete, task.delete, report.export, user.create,
  * user.edit, user.disable, user.remove, permission.manage, settings.edit.
  *
- * Website/brand scope (config only — no real data): YB, OXF, IR, MB, RP.
+ * Website/brand scope (config only — no real data): IMP, OXF, YSB, MLB, RP.
+ * Canonical codes decided by the user 2 Dec 2026 (see FIX_NOTES_WF2.md
+ * §15). The Slot tab's grid headers still read YB/IR/MB — those are
+ * grid labels only, mapped to canonical codes at the grid boundary
+ * (Database.gs GRID_ALIAS_); they are never stored as Website values.
  * A user may view a brand, edit a brand, or neither. Every server function
  * checks both the permission AND the brand (Auth.gs hasWebsiteAccess_()).
  * Hiding a menu button in the UI is cosmetic only; enforcement is here.
  */
 
 var ALL_PERMISSIONS = [
-  'slot.view', 'slot.create', 'slot.edit.own', 'slot.edit.all', 'slot.approve', 'slot.delete',
+  'slot.view', 'slot.create', 'slot.book', 'slot.edit.own', 'slot.edit.all', 'slot.approve', 'slot.delete',
   'task.view', 'task.create', 'task.edit.own', 'task.edit.all', 'task.assign', 'task.priority',
   'task.start', 'task.complete', 'task.urgent', 'task.delete',
   'report.view', 'report.export', 'user.manage', 'user.create', 'user.edit',
@@ -30,21 +34,28 @@ var ALL_PERMISSIONS = [
 
 var ROLE_PERMISSIONS = {
   'Super Admin': ALL_PERMISSIONS.slice(),
-  'Admin': ['slot.view', 'slot.create', 'slot.edit.all', 'slot.approve', 'slot.delete',
+  /* Workflow v2 (2 Dec 2026): slot.create is Super Admin ONLY — the
+   * Super Admin plans the month grid (single + bulk create). Every
+   * other role books cells in that grid (slot.book) instead. All
+   * authorised roles get FULL daily-task add/edit/complete; nobody
+   * gets slot creation except the Super Admin. */
+  'Admin': ['slot.view', 'slot.book', 'slot.edit.all', 'slot.approve', 'slot.delete',
     'task.view', 'task.create', 'task.edit.all', 'task.assign', 'task.priority',
     'task.start', 'task.complete', 'task.urgent', 'task.delete', 'report.view', 'report.export',
     'user.manage', 'user.create', 'user.edit', 'user.disable', 'user.remove',
     'permission.manage', 'settings.edit', 'audit.view', 'trash.restore', 'backup.export'],
-  'Manager': ['slot.view', 'slot.create', 'slot.edit.all', 'slot.approve',
+  'Manager': ['slot.view', 'slot.book', 'slot.edit.all', 'slot.approve',
     'task.view', 'task.create', 'task.edit.all', 'task.assign', 'task.priority',
-    'task.urgent', 'report.view', 'report.export', 'audit.view'],
-  'Task Owner': ['slot.view', 'slot.create', 'slot.edit.own',
-    'task.view', 'task.create', 'task.edit.own', 'report.view'],
-  'Designer': ['slot.view', 'task.view', 'task.start', 'task.complete', 'report.view']
+    'task.start', 'task.complete', 'task.urgent', 'report.view', 'report.export', 'audit.view'],
+  'Task Owner': ['slot.view', 'slot.book', 'slot.edit.own',
+    'task.view', 'task.create', 'task.edit.own', 'task.priority',
+    'task.start', 'task.complete', 'report.view'],
+  'Designer': ['slot.view', 'slot.book', 'task.view', 'task.create', 'task.edit.own',
+    'task.priority', 'task.start', 'task.complete', 'report.view']
 };
 
 // Website/brand codes — configuration only, no company data.
-var WEBSITES = ['YB', 'OXF', 'IR', 'MB', 'RP'];
+var WEBSITES = ['IMP', 'OXF', 'YSB', 'MLB', 'RP'];
 
 /** Permissions for a role; custom roles are read from the Roles tab. */
 function rolePermissions_(role) {

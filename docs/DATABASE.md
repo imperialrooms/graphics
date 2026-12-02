@@ -18,12 +18,12 @@ script property — never in this repo.
 
 ## Tabs
 
-### Original — preserved untouched
+### Original — live-synced (Workflow v2, 2 Dec 2026)
 
 | Tab | Notes |
 |---|---|
-| Daily Task | Historical source of truth. Never deleted, replaced or overwritten. |
-| Slot | Original slot data, rendered unchanged in the historical view. |
+| Daily Task | Historical source of truth, AND the live mirror for new app tasks: every app task create/update writes its row here in the exact 11-column format (dual-write, Tasks.gs). New rows take the next TK number; updates touch only the task's own row (App_Tasks.SourceRow). Soft delete never touches this tab; restore re-syncs it. Historical rows are never edited in bulk. |
+| Slot | Original slot data — the month calendar grid (see below). Bookings write into grid cells; Super Admin month creation appends new date rows. Footer rows ('Skipped', 'Extra', 'web not assigned to anyone') are never touched. |
 
 ### Application tabs (created in Task C)
 
@@ -34,7 +34,7 @@ script property — never in this repo.
 | Users | Email, Name, Role, Active, Status, Websites, WebsitesView, WebsitesEdit, OverridesGranted, OverridesDenied, CreatedAt | Email is the key. Active=true/false. First row: initial Super Admin. |
 | Roles | Role, Permissions, UpdatedAt | Custom roles only; built-in roles live in Permissions.gs. |
 | Permissions | Permission, Description | Reference list of permission names. |
-| Websites | Code, Name, Active | Codes: YB, OXF, IR, MB, RP (config only). |
+| Websites | Code, Name, Active | Canonical codes (user decision 2 Dec 2026): IMP, OXF, YSB, MLB, RP (config only). The Slot tab's grid headers still read YB/IR/MB — grid labels only, mapped at the grid boundary (Database.gs GRID_ALIAS_). |
 | Categories | Category, Active | Sale banners, Email campaign, Blog images, Listing images. |
 | Notifications | NotificationID, RecipientEmail, Text, TaskID, Time, Read | In-app only; no external email yet. **Corrected 2 Dec 2026: the doc used to list Time, Recipient, Text, TaskID, Read — the live tab has NotificationID first and RecipientEmail, and the old append order put 'false' in the Time column, which is why notification times displayed as 'FALSE'. Code now matches the live headings; getNotifications() also repairs pre-fix rows (timestamp in NotificationID, FALSE in Time).** |
 | Activity_Log | Time, Actor, Action, RecordID, Detail | Append-only audit trail. **Corrected 1 Dec 2026: RecordId -> RecordID.** |
@@ -91,7 +91,7 @@ script property — never in this repo.
   docs/DEPLOYMENT.md §7. Triggers are created manually in the editor
   under the company account — no trigger is created by code.
 
-## Status mapping (original → application)
+## Status mapping (original ↔ application)
 
 | Original (Daily Task STATUS) | Application (App_Tasks Status) |
 |---|---|
@@ -104,6 +104,117 @@ The original value is kept alongside the mapped value where the
 migration records it, so the mapping is auditable. Blank statuses
 must be reviewed by a Manager before the task is queued.
 
+### Workflow v2 — application → Daily Task (dual-write)
+
+| App_Tasks Status | Daily Task STATUS |
+|---|---|
+| In Progress | IN PROCESS |
+| Completed | COMPLETE |
+| Queued | (blank) — not started yet |
+| Ready to Start | (blank) — not started yet |
+| Paused | IN PROCESS (the work did start) |
+| Skipped | SKIPPED |
+
+Open Date / Close Date are written in the Sheet's text format
+('Tuesday, Dec 2'). Designer and Assign By are written as NAMES
+(Users.Name), never emails. **Assign By comes from the Daily Task
+V-column SALE PERSON list** (Miss Annie, Rizwana Nasir, Maham Khalid,
+Abubakar, Zeeshan, Arslan, Muzamil, Sharjeel, Usman — read live by
+`listSalePersons()`; the chosen name is written unchanged and is
+preserved on later re-syncs, because App_Tasks stores only the owner
+email). Department is written as the name;
+App_Tasks.Website holds the canonical code (IMP=Imperial, OXF=Oxford,
+YSB=Yorkshire, MLB=Moonlight, RP=Rugs Pile — user decision 2 Dec 2026;
+the Sheet X-list legacy values MOON, ASP, SUP, BL, HAFA are NOT used;
+**Inspire has no code** and
+is stored as the literal value 'Inspire' — do not invent a code).
+
+## Workflow v2 — dual-write, IDs, slot grid, permissions (2 Dec 2026)
+
+### Dual-write (the user's 'backup' = live Sheet sync)
+
+- Every app task create/update ALSO writes the original Daily Task
+  tab in its exact 11 columns, so the Sheet stays usable if the app
+  goes off. The scheduled whole-spreadsheet copies (Task H) are a
+  second layer; they run at night on triggers and never touch page load.
+- **ID rule:** new tasks take the NEXT TK number in the Daily Task
+  sequence, read live at runtime (max existing TK + 1; after TK-2229
+  comes TK-2230 — the Sheet is the authority, never this doc).
+  App_Tasks.TaskID uses the SAME TK number. New tasks no longer use
+  the T- prefix; the soft-deleted T-1360… test tasks stay as they are.
+  The 873 ID-only stubs hold TK numbers and count toward the max, so
+  skipping them would collide. Never invent an ID.
+- **One row only:** App_Tasks.SourceRow records the Daily Task row
+  number; updates write only that row (verified by matching T value
+  first). A task with no Daily row yet gets one appended and SourceRow
+  recorded (repair path for pre-v2 tasks; also `repairDailySync()`).
+- **Failure behaviour:** App_Tasks is written FIRST, Daily Task
+  second. On create, a Daily failure deletes the just-appended
+  App_Tasks row (rollback) and throws. On update, a Daily failure
+  restores the App_Tasks row from the pre-change snapshot (best
+  effort), writes a FAILED audit row, notifies Super Admins, and
+  throws. The App and the Sheet never silently diverge.
+- **Soft delete** never touches the Daily Task row (the old Sheet has
+  no deleted marker; the Recycle Bin is the record). **Restore**
+  re-syncs the Daily row from the restored record.
+
+### Slot calendar grid (live Slot tab)
+
+- Rows are dates 1..N with weekday names; Sundays are holidays.
+  Columns are categories with website sub-columns: Sale Banners
+  (All Websites), Email campaign (YB, OXF | IR, MB), Blog Posts
+  (YB, OXF, IR, MB, RP), Listing Images (YB, OXF, IR, MB, RP).
+  Those sub-column labels are the Sheet's own grid headers, mirrored
+  exactly. They map to canonical codes at the grid boundary
+  (YB→YSB, IR→IMP, MB→MLB, OXF→OXF, RP→RP); a booked cell's stored
+  Website is always canonical (e.g. 'MLB', never 'MB').
+  Two header rows (categories, then websites) sit above each month's
+  dates. A cell holds a count ('2') or a booking note; an empty cell
+  is bookable. The structure is mirrored, never redesigned.
+- **Bulk month create (Super Admin only):** year + month + categories
+  appends the two header rows + date rows after the last existing
+  date row (footer rows shift down untouched in content). Refuses
+  when the month already exists. Sundays get the existing pink.
+- **Booking (every authorised role, `slot.book`):** clicking an empty
+  cell writes the title into the cell AND creates an App_Slots row
+  (Status 'Booked'). A filled cell is refused, never overwritten.
+  No approval is needed for a booking. Group columns ('YB, OXF',
+  '(IR, MB)') pass when the user may view any of the group's codes.
+- **Slot delete (Super Admin/Admin):** clears the grid cell AND
+  soft-deletes the App_Slots row. Restore re-fills the cell when it
+  is empty and never overwrites a cell that now holds something else.
+- The calendar is the shared planning board: every authorised user
+  sees the whole grid (as in the shared Sheet). Website filtering
+  applies to App_Slots lists, not to the grid itself.
+
+### Permissions v2 (2 Dec 2026)
+
+- `slot.create`: Super Admin ONLY (single + bulk month).
+- `slot.book` (new): every authorised role — Super Admin, Admin,
+  Manager, Task Owner, Designer.
+- All authorised roles: FULL daily-task add/edit/complete, Dashboard,
+  My Tasks, Slots view + booking, notifications, reports view.
+- `task.delete` / `slot.delete` / `trash.restore`: Admin only (as
+  before). `slot.approve` stays with Admin/Manager (old-way slots).
+- **Login stays Google** (user delegated the choice: 'best, no
+  issues, perfect'). Real per-user identity, roles enforced
+  server-side by Session email, one-click AccountChooser links, no
+  passwords to store or manage, no anonymous deployment change. The
+  shared-password idea (12345 for everyone) was NOT implemented:
+  anyone knowing it could act as anyone, including Super Admin.
+- **Approval:** assigning a designer STARTS the task immediately
+  (In Progress + Open Date auto-set), exactly as the old Sheet flow.
+  No separate manager-approval gate on tasks — slot planning (Super
+  Admin creates the month grid) is the control point. This deviates
+  from the original Task F brief; see FIX_NOTES_WF2.md.
+
+### Speed
+
+- The calendar grid is read ONLY when the Slots page opens (lazy);
+  the dashboard never pays for it. Pagination stays at 25 rows.
+- No new polling and no new load-time server calls were added.
+- The night trigger backups run server-side and never touch page load.
+
 ## Synchronisation with the original tabs
 
 - Daily Task / Slot are the historical source; App_Tasks / App_Slots
@@ -114,9 +225,10 @@ must be reviewed by a Manager before the task is queued.
   comments and dates. No historical task is activated automatically.
 - After migration, approved changes flow through the server functions
   (Tasks.gs / Slots.gs), which update App_Tasks / App_Slots and write
-  an audit row. A controlled sync (Task C) mirrors approved changes
-  back to Daily Task where the architect requires it; direct edits to
-  App_Tasks never rewrite history rows.
+  an audit row — and, since Workflow v2, mirror the change into the
+  original Daily Task / Slot tab in the same format (dual-write, see
+  above). Direct edits to App_Tasks never rewrite history rows in bulk;
+  only the task's own Daily Task row is ever written.
 - Duplicate IDs: the migration must report any duplicate T values
   before importing; duplicates are not silently merged.
 - `#REF!` date errors in the original sheet are investigated, not

@@ -3,7 +3,8 @@
 /* Scripts.html — production client logic (Task E).
    No fictional seed data. No localStorage as a database: the only
    localStorage uses are display preferences — dark mode, notification
-   on/off, sound on/off (no tasks, no users, no auth state). All data
+   on/off, sound on/off, and the last-chosen Assign By name (no tasks,
+   no users, no auth state). All data
    comes from the server through google.script.run with success and
    failure handlers. Every save shows a confirmation on success and a
    failed-save warning on error.
@@ -11,13 +12,17 @@
    function re-checks permissions (Auth.gs / Permissions.gs). */
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const brands = ['YB', 'OXF', 'IR', 'MB', 'RP'];
+/* Canonical website codes (user decision 2 Dec 2026, FIX_NOTES_WF2.md
+   §15): IMP, OXF, YSB, MLB, RP. The Slot tab's grid headers still
+   read YB/IR/MB — those are grid labels only, never stored codes. */
+const brands = ['IMP', 'OXF', 'YSB', 'MLB', 'RP', 'Inspire'];
 let profile = null, perms = [], page = 'Dashboard', query = '', statusFilter = 'All',
   brandFilter = 'All', designerFilter = 'All', taskPage = 1, taskTotal = 0,
   tasks = [], stats = null, slots = [], notifications = [], myTab = 'Assigned',
   month = 11, year = 2026, kind = 'slot', editing = null, refreshTimer = null, syncing = false,
-  designers = [], queue = [], queueLoaded = false, openTasks = [], openLoaded = false, openLoading = false,
-  bin = [], binPage = 1, binTotal = 0, binLoaded = false;
+  designers = [], members = [], salePersons = [], queue = [], queueLoaded = false, openTasks = [], openLoaded = false, openLoading = false,
+  bin = [], binPage = 1, binTotal = 0, binLoaded = false,
+  calendar = null, calendarLoaded = false, calendarLoading = false, bookCell = null;
 
 const can = p => perms.indexOf(p) !== -1;
 function has(p) { return can(p); }
@@ -206,7 +211,7 @@ function loadAll() {
     profile = p; perms = p.permissions || [];
     $('whoLine').textContent = 'Signed in as ' + p.name + ' · ' + p.role;
     $('newSlot').hidden = !can('slot.create');
-    renderNav(); loadStats(); loadTasks(); loadSlots(); loadNotifications(); loadDesigners();
+    renderNav(); loadStats(); loadTasks(); loadSlots(); loadNotifications(); loadDesigners(); loadMembers(); loadSalePersons();
   });
 }
 function loadStats() { call('getDashboardStats', [], s => { stats = s; render(); }); }
@@ -219,8 +224,52 @@ function loadSlots() { call('getSlots', [1, 100, {}], res => { slots = res.rows;
    email is ever invented client-side; if the call fails or no Designer
    exists, every designer control falls back to 'Unassigned'. */
 function loadDesigners() { call('listDesigners', [], d => { designers = d || []; }); }
+/* Workflow v2: every active member (email + name) for showing names
+   instead of emails in the task list. */
+function loadMembers() { call('listMembers', [], m => { members = m || []; render(); }); }
+/* Sale persons for the task form's Assign By dropdown — the Daily
+   Task V-column list, read live by the server (listSalePersons).
+   The last-chosen name is remembered in localStorage (display
+   preference only, like dark mode — never auth); otherwise the
+   dropdown starts blank on 'Select your name'. */
+function loadSalePersons() { call('listSalePersons', [], names => { salePersons = names || []; render(); }); }
+function lastAssignBy() {
+  try { return localStorage.getItem('graphics-assignBy') || ''; } catch (e) { return ''; }
+}
+function saveAssignBy(name) {
+  try { if (name) localStorage.setItem('graphics-assignBy', name); } catch (e) { /* best effort */ }
+}
+function nameOf(email) {
+  if (!email) return 'Unassigned';
+  const m = members.find(x => x.email === email);
+  return m ? (m.name || m.email) : email;
+}
 function designerOptions(selected) {
   return '<option value="">Unassigned</option>' + designers.map(d => '<option value="' + esc(d.email) + '"' + (d.email === selected ? ' selected' : '') + '>' + esc(d.name || d.email) + '</option>').join('');
+}
+/* Workflow v2: Slot calendar grid (live Slot tab). Lazy-loaded only
+   when the Slots page opens — the dashboard never pays for it. */
+function loadCalendar() {
+  if (calendarLoading) return; calendarLoading = true;
+  const m = year + '-' + String(month + 1).padStart(2, '0');
+  call('getSlotCalendar', [m], c => { calendar = c; calendarLoaded = true; calendarLoading = false; render(); });
+}
+function openBook(date, col) {
+  if (!can('slot.book')) return toast('You do not have permission to book a slot.', true);
+  bookCell = { date, column: col };
+  $('bookTitle').value = '';
+  $('bookWhen').textContent = date;
+  $('bookDialog').showModal();
+}
+function doBook() {
+  if (!bookCell) return;
+  const title = $('bookTitle').value.trim();
+  if (!title) return toast('Enter a title for the booking.', true);
+  $('bookDialog').close();
+  call('bookSlotCell', [{ date: bookCell.date, column: bookCell.column, title }], r => {
+    toast('Slot booked: ' + r.id); calendarLoaded = false; loadCalendar(); loadSlots(); loadNotifications();
+  });
+  bookCell = null;
 }
 /* Open (non-Completed) tasks for the Dashboard, fetched from the server by
    status — the Dashboard must NOT filter only the loaded page (25 rows),
@@ -275,13 +324,13 @@ function renderNav() {
   $('bell').textContent = 'Alerts' + (unread ? ' (' + unread + ')' : '');
 }
 function go(p) { page = p; query = ''; statusFilter = brandFilter = designerFilter = 'All'; taskPage = 1; openLoaded = false; binLoaded = false; loadTasks(); render(); }
-function shift(n) { month += n; if (month < 0) { year--; month = 11; } if (month > 11) { year++; month = 0; } render(); }
+function shift(n) { month += n; if (month < 0) { year--; month = 11; } if (month > 11) { year++; month = 0; } calendarLoaded = false; render(); }
 function badge(s) { return '<span class="pill ' + esc(s) + '">' + esc(s) + '</span>'; }
 function btn(label, code, cls) { return '<button type="button" class="' + (cls || '') + '" onclick="' + code + '">' + label + '</button>'; }
 
 function table(ts) {
-  return '<div class="scroll"><table><thead><tr>' + ['Task / instructions', 'Website', 'Date', 'Owner', 'Designer', 'Priority', 'Status', 'Actions'].map(h => '<th>' + h + '</th>').join('') + '</tr></thead><tbody>' +
-    ts.map(t => '<tr><td><strong>' + esc(t.id) + ' · ' + esc(t.title) + '</strong><br><small>' + esc(t.instructions) + '</small></td><td>' + esc(t.website) + '</td><td>' + esc(t.date) + '</td><td>' + esc(t.owner) + '</td><td>' + esc(t.designer || 'Unassigned') + '</td><td>' + badge(t.priority) + '</td><td>' + badge(t.status) + '</td><td>' +
+  return '<div class="scroll"><table><thead><tr>' + ['Task / instructions', 'Website', 'Date', 'Assign By', 'Designer', 'Priority', 'Status', 'Actions'].map(h => '<th>' + h + '</th>').join('') + '</tr></thead><tbody>' +
+    ts.map(t => '<tr><td><strong>' + esc(t.id) + ' · ' + esc(t.title) + '</strong><br><small>' + esc(t.instructions) + '</small></td><td>' + esc(t.website) + '</td><td>' + esc(t.date) + '</td><td>' + esc(nameOf(t.owner)) + '</td><td>' + esc(nameOf(t.designer)) + '</td><td>' + badge(t.priority) + '</td><td>' + badge(t.status) + '</td><td>' +
     (t.designer === profile.email && t.status === 'Ready to Start' && can('task.start') ? btn('Start', "doStart('" + t.id + "'," + t.version + ")", 'primary') : '') + ' ' +
     (t.designer === profile.email && t.status === 'In Progress' && can('task.complete') ? btn('Complete', "doComplete('" + t.id + "'," + t.version + ")", 'primary') : '') + ' ' +
     (t.designer === profile.email && t.status === 'In Progress' ? btn('Pause', "doPause('" + t.id + "'," + t.version + ")") : '') + ' ' +
@@ -289,7 +338,7 @@ function table(ts) {
     (can('task.urgent') && t.designer && ['Ready to Start', 'Queued', 'Paused'].indexOf(t.status) !== -1 ? btn('Urgent', "doUrgent('" + t.id + "'," + t.version + ")") : '') +
     (can('task.delete') ? ' ' + btn('Delete', "doDeleteTask('" + t.id + "'," + t.version + ")") : '') +
     (can('task.assign') && t.status !== 'Completed' ? ' <select aria-label="Assign designer" onchange="doAssign(\'' + t.id + '\', this.value, ' + t.version + ')">' + designerOptions(t.designer) + '</select>' : '') +
-    (can('task.priority') && t.status !== 'Completed' ? ' <select aria-label="Priority" onchange="doPriority(\'' + t.id + '\', this.value, ' + t.version + ')">' + ['P1', 'P2', 'P3', 'P4'].map(p => '<option' + (p === t.priority ? ' selected' : '') + '>' + p + '</option>').join('') + '</select>' : '') +
+    (can('task.priority') && t.status !== 'Completed' ? ' <select aria-label="Priority" onchange="doPriority(\'' + t.id + '\', this.value, ' + t.version + ')">' + ['P1', 'P2', 'P3', 'P4', 'P5'].map(p => '<option' + (p === t.priority ? ' selected' : '') + '>' + p + '</option>').join('') + '</select>' : '') +
     '</td></tr>').join('') + '</tbody></table>' + (!ts.length ? '<p class="muted" style="padding:12px">No matching tasks.</p>' : '') + '</div>';
 }
 function pager() {
@@ -308,7 +357,7 @@ function doDeleteTask(id, v) { askConfirm('Delete this task? It will move to the
 function doDeleteSlot(id, v) { askConfirm('Delete this slot? It will move to the Recycle Bin and can be restored by an administrator.', () => call('deleteSlot', [id, v], () => { toast('Slot deleted — moved to the Recycle Bin.'); loadSlots(); loadTasks(); loadStats(); loadNotifications(); })); }
 function loadRecycleBin() { call('getRecycleBin', [binPage, 25], res => { bin = res.rows || []; binTotal = res.total || 0; binLoaded = true; render(); }); }
 function doRestore(recordId) { askConfirm('Restore this record to its original list with its original values?', () => call('restoreRecord', [recordId], r => { toast('Restored: ' + (r.id || recordId) + '.'); loadRecycleBin(); loadTasks(); loadSlots(); loadStats(); })); }
-function doAssign(id, designerEmail, v) { call('assignDesigner', [id, designerEmail, v], () => { toast(designerEmail ? 'Designer assigned.' : 'Designer unassigned.'); loadTasks(); loadStats(); }); }
+function doAssign(id, designerEmail, v) { call('assignDesigner', [id, designerEmail, v], r => { toast(designerEmail ? (r && r.status === 'In Progress' ? 'Designer assigned — task started.' : 'Designer assigned.') : 'Designer unassigned.'); loadTasks(); loadStats(); }); }
 function doPriority(id, priority, v) { call('updatePriority', [id, priority, v], () => { toast('Priority updated to ' + priority + '.'); loadTasks(); }); }
 function loadQueue() { call('getDesignerQueue', [profile.email], q => { queue = q || []; queueLoaded = true; render(); }); }
 function moveQueue(i, dir) {
@@ -318,24 +367,87 @@ function moveQueue(i, dir) {
 }
 function approve(id, yes, v) { call('approveSlot', [id, yes, v], r => { toast(yes ? 'Slot approved. Task ' + (r.taskId || '') + ' created.' : 'Slot rejected.'); loadSlots(); loadTasks(); loadStats(); loadNotifications(); }); }
 
+/* Workflow v2 forms — the fields are built per kind, because the task
+   form is now the old Sheet's form: Assign By (the Daily Task
+   SALE PERSON list, defaults to the last-chosen name), Department,
+   Priority P1–P5, Designer, optional booked slot,
+   date, designer comment, instructions. Selecting a designer starts
+   the task (In Progress + Open Date auto-set) — see Tasks.gs. The slot
+   form is the Super Admin's single-slot request; 'month' is the Super
+   Admin's bulk month create. Designer / member / sale-person lists
+   come only from the server (listDesigners / listMembers /
+   listSalePersons); nothing is invented. */
 function openForm(k, id) {
   kind = k; editing = id || null;
   if (k === 'slot' && !can('slot.create')) return toast('You do not have permission to request a slot.', true);
   if (k === 'task' && !can('task.create')) return toast('You do not have permission to create a task.', true);
-  const f = $('form'); f.reset();
-  // Designer list comes only from listDesigners() (Users tab). If no
-  // Designer exists yet, the select stays at 'Unassigned' — never invent one.
-  $('designerSelect').innerHTML = designerOptions('');
-  f.elements.date.value = new Date().toISOString().slice(0, 10);
-  $('formTitle').textContent = (id ? 'Edit ' : 'New ') + (k === 'slot' ? 'slot request' : 'task');
+  if (k === 'month' && !can('slot.create')) return toast('Only the Super Admin creates months.', true);
+  const f = $('form');
+  const deptOptions = ['Imperial', 'Yorkshire', 'Oxford', 'Moonlight', 'Rugs Pile', 'Inspire'].map(d => '<option>' + d + '</option>').join('');
+  const priOptions = ['P1', 'P2', 'P3', 'P4', 'P5'].map(p => '<option' + (p === 'P3' ? ' selected' : '') + '>' + p + '</option>').join('');
+  if (k === 'task') {
+    const last = lastAssignBy();
+    const assignOptions = '<option value="">Select your name</option>' +
+      salePersons.map(n => '<option' + (n === last ? ' selected' : '') + '>' + esc(n) + '</option>').join('');
+    f.innerHTML =
+      '<label>Task title<input name="title" required maxlength="120"></label>' +
+      '<label>Assign By<select name="assignBy" required>' + assignOptions + '</select></label>' +
+      '<label>Department<select name="department">' + deptOptions + '</select></label>' +
+      '<label>Priority<select name="priority">' + priOptions + '</select></label>' +
+      '<label>Designer<select name="designer">' + designerOptions('') + '</select></label>' +
+      '<label>Slot (optional)<select name="slotId"><option value="">No slot</option>' + slots.filter(s => s.Status === 'Booked').map(s => '<option value="' + esc(s.SlotID) + '">' + esc(s.SlotID) + ' · ' + esc(s.Title) + ' · ' + esc(s.Date) + '</option>').join('') + '</select></label>' +
+      '<label>Slot date<input name="date" type="date" required></label>' +
+      '<label>Designer comment<input name="designerComment" maxlength="200"></label>' +
+      '<label class="wide">Instructions<textarea name="instructions"></textarea></label>' +
+      '<div class="wide toolbar"><button type="submit" class="primary">Save</button><button type="button" onclick="document.getElementById(\'modal\').close()">Cancel</button></div>';
+    f.elements.date.value = new Date().toISOString().slice(0, 10);
+    $('formTitle').textContent = 'New task';
+  } else if (k === 'month') {
+    const now = new Date();
+    const cats = ['Sale Banners', 'Email campaign', 'Blog Posts', 'Listing Images'];
+    f.innerHTML =
+      '<label>Year<input name="year" type="number" min="2000" max="2100" value="' + now.getFullYear() + '" required></label>' +
+      '<label>Month<select name="month">' + ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'].map((n, i) => '<option value="' + (i + 1) + '"' + (i === now.getMonth() ? ' selected' : '') + '>' + n + '</option>').join('') + '</select></label>' +
+      '<div class="wide">Categories' + cats.map(c => '<label class="check"><input type="checkbox" name="categories" value="' + c + '" checked> ' + c + '</label>').join('') + '</div>' +
+      '<div class="wide toolbar"><button type="submit" class="primary">Create month</button><button type="button" onclick="document.getElementById(\'modal\').close()">Cancel</button></div>';
+    $('formTitle').textContent = 'Create month slots';
+  } else {
+    f.innerHTML =
+      '<label>Task title<input name="title" required maxlength="120"></label>' +
+      '<label>Website<select name="brand"><option>IMP</option><option>OXF</option><option>YSB</option><option>MLB</option><option>RP</option></select></label>' +
+      '<label>Category<select name="category"><option>Sale banners</option><option>Email campaign</option><option>Blog images</option><option>Listing images</option></select></label>' +
+      '<label>Slot date<input name="date" type="date" required></label>' +
+      '<label>Priority<select name="priority">' + priOptions + '</select></label>' +
+      '<label>Assigned designer<select name="designer">' + designerOptions('') + '</select></label>' +
+      '<label class="wide">Instructions<textarea name="instructions" required></textarea></label>' +
+      '<div class="wide toolbar"><button type="submit" class="primary">Save</button><button type="button" onclick="document.getElementById(\'modal\').close()">Cancel</button></div>';
+    f.elements.date.value = new Date().toISOString().slice(0, 10);
+    $('formTitle').textContent = 'New slot request';
+  }
   $('modal').showModal();
 }
 $('form').onsubmit = e => {
   e.preventDefault();
   const d = Object.fromEntries(new FormData(e.target));
+  if (kind === 'month') {
+    const cats = Array.from(e.target.querySelectorAll('input[name="categories"]:checked')).map(x => x.value);
+    call('createSlotMonth', [{ year: Number(d.year), month: Number(d.month), categories: cats }], r => {
+      $('modal').close(); toast('Month created: ' + r.days + ' days.'); calendarLoaded = false; loadCalendar();
+    });
+    return;
+  }
+  if (kind === 'task') {
+    const payload = { title: d.title, assignBy: d.assignBy, department: d.department, priority: d.priority, designer: d.designer, slotId: d.slotId || '', date: d.date, designerComment: d.designerComment || '', instructions: d.instructions };
+    saveAssignBy(d.assignBy);
+    call('createTask', [payload], r => {
+      $('modal').close();
+      toast('Task created: ' + r.id + (r.status === 'In Progress' ? ' — started.' : ' — queued.'));
+      loadTasks(); loadSlots(); loadStats(); loadNotifications();
+    });
+    return;
+  }
   const payload = { title: d.title, website: d.brand, category: d.category, date: d.date, priority: d.priority, designer: d.designer, instructions: d.instructions };
-  const fn = kind === 'slot' ? 'createSlot' : 'createTask';
-  call(fn, [payload], r => { $('modal').close(); toast((kind === 'slot' ? 'Slot requested: ' : 'Task created: ') + r.id); loadTasks(); loadSlots(); loadStats(); loadNotifications(); });
+  call('createSlot', [payload], r => { $('modal').close(); toast('Slot requested: ' + r.id); loadTasks(); loadSlots(); loadStats(); loadNotifications(); });
 };
 
 function render() {
@@ -346,23 +458,54 @@ function render() {
     h = '<div class="cards">' + [['Total tasks', stats.totalTasks], ['In progress', stats.inProgress], ['Completed', stats.completed], ['Awaiting approval', stats.awaitingApproval]].map(x => '<div class="card"><small>' + x[0] + '</small><strong>' + x[1] + '</strong></div>').join('') + '</div>' +
       '<section><h2>Current and upcoming work</h2>' + (!openLoaded ? '<p class="muted" style="padding:12px">Loading open tasks…</p>' : openTasks.length ? table(openTasks.slice(0, 25)) : '<p class="muted" style="padding:12px">No open tasks — see All Tasks for the full list.</p>' + btn('All Tasks', "go('All Tasks')", 'primary')) + '</section>';
   } else if (page === 'Slot Calendar') {
-    const start = new Date(year, month, 1), count = new Date(year, month + 1, 0).getDate();
-    h = '<section><div class="toolbar">' + btn('Previous', 'shift(-1)') + '<h2>' + start.toLocaleString('en', { month: 'long', year: 'numeric' }) + '</h2>' + btn('Next', 'shift(1)') + '</div><div class="scroll"><div class="calendar">' +
-      ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(d => '<strong>' + d + '</strong>').join('') +
-      Array.from({ length: (start.getDay() + 6) % 7 }, () => '<div></div>').join('');
-    for (let d = 1; d <= count; d++) {
-      const date = year + '-' + String(month + 1).padStart(2, '0') + '-' + String(d).padStart(2, '0');
-      h += '<div class="day ' + (new Date(year, month, d).getDay() === 0 ? 'off' : '') + '">' + d +
-        slots.filter(s => s.Date === date && s.Status !== 'Rejected').map(s => '<div class="entry ' + (s.Status === 'Pending' ? 'pending' : '') + '">' + esc(s.Website) + ' · ' + esc(s.Title) + '<br>' + esc(s.Status) + '</div>').join('') + '</div>';
+    /* Workflow v2: the live Slot tab grid — dates down, categories /
+       websites across, Sundays marked holiday. Loaded lazily (once
+       per month view); an empty cell books on click, a filled cell is
+       refused server-side. The old week-grid view is replaced. */
+    if (!calendarLoaded && !calendarLoading) loadCalendar();
+    const title = calendar ? calendar.label : new Date(year, month, 1).toLocaleString('en', { month: 'long', year: 'numeric' });
+    h = '<section><div class="toolbar">' + btn('Previous', 'shift(-1)') + '<h2>' + esc(title) + '</h2>' + btn('Next', 'shift(1)') +
+      (can('slot.create') ? btn('Create month', "openForm('month')", 'primary') : '') + '</div>';
+    if (!calendarLoaded) {
+      h += '<p class="muted" style="padding:12px">Loading calendar…</p>';
+    } else if (!calendar.found) {
+      h += '<p class="muted" style="padding:12px">No slot grid for ' + esc(calendar.label) + ' yet.' + (can('slot.create') ? ' Use “Create month” to build it.' : '') + '</p>';
+    } else {
+      const cols = calendar.columns;
+      let catRow = '<tr><th rowspan="2">Date</th>';
+      let siteRow = '<tr>';
+      let i = 0;
+      while (i < cols.length) {
+        let j = i;
+        while (j < cols.length && cols[j].category === cols[i].category) j++;
+        catRow += '<th colspan="' + (j - i) + '">' + esc(cols[i].category) + '</th>';
+        for (let k = i; k < j; k++) siteRow += '<th>' + esc(cols[k].site) + '</th>';
+        i = j;
+      }
+      h += '<div class="scroll"><table class="gridcal"><thead>' + catRow + '</tr>' + siteRow + '</tr></thead><tbody>';
+      calendar.days.forEach(day => {
+        h += '<tr class="' + (day.holiday ? 'holiday' : '') + '"><td><strong>' + esc(day.dateText) + '</strong><br><small>' + esc(day.weekday) + '</small></td>';
+        day.cells.forEach(cell => {
+          if (cell.value) {
+            h += '<td class="booked">' + esc(cell.value) + (can('slot.delete') && cell.slotId ? ' ' + btn('×', "doDeleteSlot('" + esc(cell.slotId) + "'," + (cell.version || 1) + ")") : '') + '</td>';
+          } else if (day.holiday) {
+            h += '<td class="holiday"></td>';
+          } else {
+            h += '<td class="bookable" onclick="openBook(\'' + day.date + '\',' + cell.col + ')" title="Book this slot"></td>';
+          }
+        });
+        h += '</tr>';
+      });
+      h += '</tbody></table></div><p class="muted">Click an empty cell to book it. Sundays are holidays.</p>';
     }
-    h += '</div></div></section>';
+    h += '</section>';
   } else if (page === 'Approvals') {
     h = '<section><h2>Slot requests</h2>' + slots.map(s => '<article><strong>' + esc(s.SlotID) + ' · ' + esc(s.Title) + '</strong><p>' + esc(s.Date) + ' · ' + esc(s.Website) + ' · ' + badge(s.Status) + '</p>' + (s.Status === 'Pending' ? btn('Approve', "approve('" + s.SlotID + "',true," + (s.Version || 1) + ")", 'primary') + ' ' + btn('Reject', "approve('" + s.SlotID + "',false," + (s.Version || 1) + ")") : '') + (can('slot.delete') ? ' ' + btn('Delete', "doDeleteSlot('" + s.SlotID + "'," + (s.Version || 1) + ")") : '') + '</article>').join('') + '</section>';
   } else if (page === 'All Tasks') {
     h = '<section><div class="toolbar">' + (can('task.create') ? btn('+ New task', "openForm('task')", 'primary') : '') +
       '<input id="search" placeholder="Search ID or task" value="' + esc(query) + '" onchange="query=this.value;taskPage=1;loadTasks()">' +
       '<select aria-label="Website" onchange="brandFilter=this.value;taskPage=1;loadTasks()">' + ['All'].concat(brands).map(b => '<option ' + (b === brandFilter ? 'selected' : '') + '>' + b + '</option>').join('') + '</select>' +
-      '<select aria-label="Status" onchange="statusFilter=this.value;taskPage=1;loadTasks()">' + ['All', 'Queued', 'Ready to Start', 'In Progress', 'Paused', 'Completed'].map(s => '<option ' + (s === statusFilter ? 'selected' : '') + '>' + s + '</option>').join('') + '</select></div>' +
+      '<select aria-label="Status" onchange="statusFilter=this.value;taskPage=1;loadTasks()">' + ['All', 'Queued', 'Ready to Start', 'In Progress', 'Paused', 'Completed', 'Skipped'].map(s => '<option ' + (s === statusFilter ? 'selected' : '') + '>' + s + '</option>').join('') + '</select></div>' +
       table(tasks) + pager() + '</section>';
   } else if (page === 'My Tasks') {
     if (myTab === 'Queue' && !queueLoaded) loadQueue();

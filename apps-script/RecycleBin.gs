@@ -72,7 +72,11 @@ function deleteTask(taskId, expectedVersion) {
   });
 }
 
-/** Soft-delete a slot: Status -> 'Deleted', snapshot -> Recycle_Bin. */
+/** Soft-delete a slot: Status -> 'Deleted', snapshot -> Recycle_Bin.
+ * Workflow v2: a booked grid cell is also cleared (the cell is found
+ * by date + category + site + title; a cell holding something else is
+ * left alone). The grid clear is best effort — if it fails, the
+ * soft delete still goes ahead and the audit row says so. */
 function deleteSlot(slotId, expectedVersion) {
   var user = requirePermission_('slot.delete');
   return withSheetLock_(function () {
@@ -89,10 +93,11 @@ function deleteSlot(slotId, expectedVersion) {
     appendRow_(book, 'Recycle_Bin', [rec.SlotID, 'Slot', rec.Title, user.email, nowPk_(), snapshotRow_(rec)]);
     setCell_(sheet, rec._row, 'Status', 'Deleted');
     bumpVersion_(sheet, rec._row, rec.Version);
-    logAudit_('Slot deleted', rec.SlotID, 'previous status=' + previousStatus + '; snapshot in Recycle_Bin');
+    var cellCleared = clearSlotGridCell_(book, rec);
+    logAudit_('Slot deleted', rec.SlotID, 'previous status=' + previousStatus + '; snapshot in Recycle_Bin' + (cellCleared ? '; grid cell cleared' : '; no grid cell to clear'));
     logActivity_('Slot deleted', rec.SlotID, user.email);
     notifyUser_(rec.Owner, 'Deleted slot: ' + rec.Title, rec.SlotID);
-    return { ok: true, id: rec.SlotID };
+    return { ok: true, id: rec.SlotID, cellCleared: cellCleared };
   });
 }
 
@@ -173,7 +178,12 @@ function getRecycleBinEntry_(recordId) {
   return null;
 }
 
-/** Write a task snapshot back into App_Tasks (in place if the row still exists). */
+/** Write a task snapshot back into App_Tasks (in place if the row still exists).
+ * Workflow v2: the Daily Task row is re-synced from the restored record
+ * (soft delete never touched it, so the restore puts the same values
+ * back). A Daily sync failure is audit-logged and alerted but does NOT
+ * fail the restore — the App record is the authority and the row can
+ * be repaired with repairDailySync(). */
 function restoreTaskRow_(book, snap) {
   var sheet = getSheetOrThrow_(book, 'App_Tasks');
   var existing = findAppTask_(book, snap.id);
@@ -189,6 +199,13 @@ function restoreTaskRow_(book, snap) {
     updates['Status'] = snap.status; // original status, not 'Deleted'
     applyUpdates_(sheet, existing._row, updates, appTaskColumns_());
     bumpVersion_(sheet, existing._row, existing.version);
+    try {
+      var restored = findAppTask_(book, snap.id);
+      if (restored) syncTaskToDaily_(book, restored);
+    } catch (e) {
+      logAudit_('Daily Task sync failed on restore', snap.id, e.message);
+      try { notifySuperAdmins_('Daily Task sync failed on restore for ' + snap.id + ': ' + e.message, snap.id); } catch (ignored) { /* restore already succeeded */ }
+    }
     return;
   }
   // Original row is gone (should not happen — deletes are soft only):
@@ -198,9 +215,17 @@ function restoreTaskRow_(book, snap) {
     return v === undefined ? '' : v;
   });
   appendRow_(book, 'App_Tasks', row);
+  try {
+    var appended = findAppTask_(book, snap.id);
+    if (appended) syncTaskToDaily_(book, appended);
+  } catch (e) {
+    logAudit_('Daily Task sync failed on restore', snap.id, e.message);
+  }
 }
 
-/** Write a slot snapshot back into App_Slots (in place if the row still exists). */
+/** Write a slot snapshot back into App_Slots (in place if the row still exists).
+ * Workflow v2: a booked grid cell is re-filled with the slot title when
+ * the cell is empty; a cell that now holds something else is left alone. */
 function restoreSlotRow_(book, snap) {
   var sheet = getSheetOrThrow_(book, 'App_Slots');
   var rows = readTab_(book, 'App_Slots');
@@ -217,12 +242,14 @@ function restoreSlotRow_(book, snap) {
     updates['Status'] = snap.Status; // original status, not 'Deleted'
     applyUpdates_(sheet, existing._row, updates, cols);
     bumpVersion_(sheet, existing._row, existing.Version);
+    restoreSlotGridCell_(book, snap);
     return;
   }
   appendRow_(book, 'App_Slots', cols.map(function (col) {
     var v = snap[col];
     return v === undefined ? '' : v;
   }));
+  restoreSlotGridCell_(book, snap);
 }
 
 /** Map an App_Tasks Sheet heading to its normaliseTask_() snapshot key. */

@@ -196,3 +196,48 @@ data. Steps:
    days) and then the Task C backup file ("Graphics Automation —
    Backup 2026-12-01") as the last resort — it holds the 1,344
    migrated rows as of 1 Dec 2026, not later changes.
+
+## 8. Workflow v2 — Version 12 (2 Dec 2026)
+
+The app was rebuilt around the team's real Slot / Daily Task flow
+(see FIX_NOTES_WF2.md for the full notes). Deploy it like any other
+version (§4), syncing these files from the branch tip:
+
+| File | Lines | What changed |
+|---|---|---|
+| `Tasks.gs` | 738 | v2 task flow (designer assign starts the task), dual-write to Daily Task, TK IDs, rollback on sync failure |
+| `Slots.gs` | 481 | Slot calendar grid read, bulk month create, cell booking, grid-cell delete/restore |
+| `Permissions.gs` | 110 | `slot.book` (all roles), `slot.create` Super Admin only, full daily-task access for all roles |
+| `Auth.gs` | 132 | `slot.book` is an edit-scope permission |
+| `Database.gs` | 172 | Department ↔ website-code maps, `todayTextPk_()` (Sheet date text) |
+| `Queue.gs` | 158 | P5 in queue order; urgent tasks mirror to Daily Task |
+| `RecycleBin.gs` | 288 | Slot delete clears the grid cell; restore re-syncs Daily Task / grid cell |
+| `Settings.gs` | 272 | `listMembers()` (Assign By dropdown, names in lists) |
+| `Scripts.html` | 589 | v2 task form, calendar grid, booking dialog, month create, names in lists |
+| `Index.html` | 50 | Form built by JS; booking dialog added |
+| `Styles.html` | 14 | Grid calendar table styles |
+
+### Login (decided, not configurable here)
+
+**Google login stays.** The user delegated the choice ('best, no
+issues, perfect'): real per-user identity, roles enforced server-side,
+one-click AccountChooser links per user (`accounts.google.com/
+AccountChooser?continue=<app URL>&Email=<user>` — the link opens the
+app as that account even when other accounts are also signed in).
+No shared password, no anonymous deployment change. Do NOT implement
+a 12345 shared password: anyone knowing it could act as anyone,
+including Super Admin.
+
+### What to verify live (Version 12 checklist)
+
+- Create a task WITH a designer: App_Tasks + Daily Task rows appear
+  with the same next TK number, status IN PROCESS, Open Date set.
+- Create a task WITHOUT a designer: Queued, Daily status blank.
+- Complete it: CLOSE DATE + COMPLETE in Daily Task.
+- Slot Calendar opens the live grid; book an empty cell (title
+  appears in the cell + App_Slots row); booking a filled cell is
+  refused; a member sees no slot-create controls; Super Admin does.
+- Bulk month create adds a new month's rows without touching any
+  existing row. App load time is not regressed.
+- Dashboard counts are unchanged (1,344 baseline) and no historical
+  Daily Task / Slot row was edited except through its own task/cell.
