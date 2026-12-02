@@ -18,6 +18,11 @@
  * quota, and unsubscribe handling). The special recipient
  * '__managers__' fans out to every active Manager / Admin in the
  * Users tab.
+ * Task G (2 Dec 2026): getNotifications() also returns the row's
+ * NotificationID as `id` — the client uses it as the desktop
+ * notification tag and for duplicate prevention. No new server
+ * function was needed: the rows, the centre, mark-read and polling
+ * already existed.
  * Callers: Slots.gs (approval requested), Tasks.gs (completion, next
  * task ready), Queue.gs (urgent, paused).
  */
@@ -61,7 +66,7 @@ function getNotifications() {
       if (!t || String(t).toUpperCase() === 'FALSE' || String(t).toUpperCase() === 'TRUE') {
         t = r.NotificationID || '';
       }
-      return { time: t, text: r.Text, taskId: r.TaskID || r.TaskId || '', read: String(r.Read).toLowerCase() === 'true', _row: r._row };
+      return { id: r.NotificationID || '', time: t, text: r.Text, taskId: r.TaskID || r.TaskId || '', read: String(r.Read).toLowerCase() === 'true', _row: r._row };
     })
     .reverse();
 }

@@ -2,10 +2,11 @@
 'use strict';
 /* Scripts.html — production client logic (Task E).
    No fictional seed data. No localStorage as a database: the only
-   localStorage use is the dark-mode display preference (no tasks, no
-   users, no auth state). All data comes from the server through
-   google.script.run with success and failure handlers. Every save
-   shows a confirmation on success and a failed-save warning on error.
+   localStorage uses are display preferences — dark mode, notification
+   on/off, sound on/off (no tasks, no users, no auth state). All data
+   comes from the server through google.script.run with success and
+   failure handlers. Every save shows a confirmation on success and a
+   failed-save warning on error.
    Menus are role-based, but that is cosmetic only — every server
    function re-checks permissions (Auth.gs / Permissions.gs). */
 const $ = id => document.getElementById(id);
@@ -73,6 +74,133 @@ function toggleDark() {
 }
 try { if (localStorage.getItem('graphics-dark') === '1') document.body.classList.add('dark'); } catch (e) {}
 
+/* ---- Task G: desktop notifications + sound alerts (client only) ----
+   Desktop notifications are OPTIONAL and degrade gracefully. The app
+   never used the Notification API before this; the step-1 check found
+   no `new Notification` / `requestPermission` anywhere, and the
+   sandboxed cross-origin Apps Script iframe may block the API entirely
+   (native confirm() is blocked the same way, which is why the app uses
+   an in-app dialog). Every desktop attempt is wrapped in try/catch:
+   if the API is absent, denied or throws, the in-app centre and sound
+   keep working and the Settings status line says so.
+   - notifEnabled / soundEnabled: manual ON/OFF toggles, localStorage
+     display preferences only, default ON (key absent means ON).
+   - notifSeen: in-memory Set of notification ids already handled this
+     session. The FIRST load only seeds it (pre-existing unread alerts
+     must NOT all fire as desktop notifications on load); later loads
+     fire desktop + sound only for ids never seen before. tag = the
+     notification id, so the browser replaces rather than duplicates.
+   - No auto-prompt on load: requestPermission() runs only from the
+     Enable button (a user gesture). */
+let notifSeen = null; // null until the first loadNotifications() seeds it
+let notifDesktopNote = ''; // last desktop failure, shown in Settings
+function notifEnabled() { try { return localStorage.getItem('graphics-notif') !== '0'; } catch (e) { return true; } }
+function soundEnabled() { try { return localStorage.getItem('graphics-sound') !== '0'; } catch (e) { return true; } }
+function setNotifEnabled(v) { try { localStorage.setItem('graphics-notif', v ? '1' : '0'); } catch (e) {} render(); }
+function setSoundEnabled(v) { try { localStorage.setItem('graphics-sound', v ? '1' : '0'); } catch (e) {} render(); }
+/* 'granted' | 'denied' | 'default', or 'unsupported' / 'blocked' when
+   the API is absent or throws (sandboxed iframe). Never throws. */
+function notifApiState() {
+  try {
+    if (!('Notification' in window) || typeof Notification === 'undefined') return 'unsupported';
+    return Notification.permission;
+  } catch (e) { return 'blocked'; }
+}
+function notifKey(x) { return String(x.id || ('row-' + (x._row || '')) || x.text || ''); }
+function notifStatusText() {
+  const s = notifApiState();
+  let base;
+  if (s === 'granted') base = 'Desktop notifications: allowed by the browser.';
+  else if (s === 'denied') base = 'Desktop notifications: blocked by the browser (permission denied). Re-enable them in your browser\'s site settings — this app cannot re-ask.';
+  else if (s === 'default') base = 'Desktop notifications: not asked yet. Use "Enable desktop notifications" to ask.';
+  else base = 'Desktop notifications: not supported / blocked in this browser.';
+  if (!notifEnabled()) base += ' App notifications are OFF.';
+  else if (!soundEnabled()) base += ' Sound alerts are OFF.';
+  if (notifDesktopNote) base += ' ' + notifDesktopNote;
+  return base;
+}
+function desktopBtnLabel() {
+  if (notifApiState() !== 'granted') return 'Enable desktop notifications';
+  return notifEnabled() ? 'Disable desktop notifications' : 'Enable desktop notifications';
+}
+/* Ask for permission — user gesture only, never on load. */
+function enableDesktop() {
+  const s = notifApiState();
+  if (s === 'unsupported' || s === 'blocked') { toast('Desktop notifications are not supported or are blocked in this browser.', true); render(); return; }
+  if (s === 'denied') { toast('Permission was denied earlier. Re-enable notifications in your browser site settings.', true); render(); return; }
+  try {
+    const p = Notification.requestPermission();
+    if (p && typeof p.then === 'function') {
+      p.then(res => { toast('Desktop notification permission: ' + res + '.'); if (res === 'granted') setNotifEnabled(true); render(); })
+        .catch(() => { toast('Could not ask for notification permission.', true); render(); });
+    } else { render(); /* legacy callback-style API: next render reads the live value */ }
+  } catch (e) {
+    notifDesktopNote = 'Desktop notifications are blocked in this browser/iframe — in-app alerts still work.';
+    toast('Desktop notifications are blocked in this browser/iframe.', true); render();
+  }
+}
+function toggleDesktop() {
+  if (notifApiState() !== 'granted') return enableDesktop();
+  /* Permission itself cannot be revoked from code; Disable only turns
+     off the app-level toggle. */
+  setNotifEnabled(!notifEnabled());
+  toast(notifEnabled() ? 'Desktop notifications turned on.' : 'Desktop notifications turned off in the app.');
+}
+/* Show a desktop notification. Returns true only if one was shown.
+   showDesktop() checks permission only; fireDesktop() also respects
+   the app-level ON/OFF toggle. */
+function showDesktop(n) {
+  if (notifApiState() !== 'granted') return false;
+  try {
+    const note = new Notification('Graphics Workspace', { body: n.text || '', tag: String(n.id || 'graphics') });
+    note.onclick = function () { try { window.focus(); } catch (e) {} go('Notifications'); };
+    return true;
+  } catch (e) {
+    notifDesktopNote = 'Desktop notifications are blocked in this browser/iframe — in-app alerts still work.';
+    return false;
+  }
+}
+function fireDesktop(n) { if (!notifEnabled()) return false; return showDesktop(n); }
+/* Test button: an explicit user gesture, so it bypasses the app-level
+   ON/OFF toggle for the desktop notification itself (sound still
+   respects its toggle) and always reports what happened. */
+function testNotification() {
+  playBeep();
+  const ok = showDesktop({ id: 'graphics-test', text: 'Test notification — Graphics Workspace' });
+  if (ok) toast('Test notification sent.');
+  else if (notifApiState() === 'granted') toast('Desktop notification could not be shown in this browser/iframe. In-app alerts still work.', true);
+  else toast('Desktop notifications: ' + notifApiState() + '. In-app alerts still work.', true);
+  render();
+}
+/* Sound alert: short two-tone beep via Web Audio, no external file.
+   Browsers require a user gesture before audio; the context is resumed
+   on the first click anywhere (and on every play attempt). */
+let audioCtx = null;
+function ensureAudio() {
+  try {
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+  } catch (e) { audioCtx = null; }
+}
+document.addEventListener('click', ensureAudio);
+function playBeep() {
+  if (!soundEnabled()) return;
+  try {
+    ensureAudio();
+    if (!audioCtx) return;
+    [880, 1174].forEach((freq, i) => {
+      const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+      o.type = 'sine'; o.frequency.value = freq;
+      const t = audioCtx.currentTime + i * 0.16;
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(0.15, t + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.14);
+      o.connect(g); g.connect(audioCtx.destination);
+      o.start(t); o.stop(t + 0.15);
+    });
+  } catch (e) { /* sound is best-effort; never break the app */ }
+}
+
 function loadAll() {
   call('getAuthenticatedUserProfile', [], p => {
     profile = p; perms = p.permissions || [];
@@ -112,7 +240,27 @@ function loadOpenTasks() {
   };
   next();
 }
-function loadNotifications() { call('getNotifications', [], n => { notifications = n; render(); }); }
+/* Task G: new arrivals fire desktop + sound once each. The first load
+   only seeds notifSeen (old unread alerts must not all fire on load);
+   later loads fire for ids never seen before, and only for unread rows.
+   The bell count and centre still update from the same load. */
+function loadNotifications() {
+  call('getNotifications', [], n => {
+    const list = n || [];
+    if (notifSeen === null) {
+      notifSeen = new Set(list.map(notifKey));
+    } else {
+      list.forEach(x => {
+        const k = notifKey(x);
+        if (!notifSeen.has(k)) {
+          notifSeen.add(k);
+          if (!x.read) { fireDesktop(x); playBeep(); }
+        }
+      });
+    }
+    notifications = list; render();
+  });
+}
 
 function renderNav() {
   const pages = ['Dashboard', ...(can('slot.view') ? ['Slot Calendar'] : []),
@@ -237,6 +385,17 @@ function render() {
       '<div class="pager"><button type="button" ' + (binPage <= 1 ? 'disabled' : '') + ' onclick="binPage--;binLoaded=false;loadRecycleBin()">Previous</button><span>Page ' + binPage + ' · ' + binTotal + ' records</span><button type="button" ' + (binPage * 25 >= binTotal ? 'disabled' : '') + ' onclick="binPage++;binLoaded=false;loadRecycleBin()">Next</button></div></section>';
   } else if (page === 'Settings') {
     h = '<section><h2>Preferences</h2><label class="check"><input type="checkbox" ' + (document.body.classList.contains('dark') ? 'checked' : '') + ' onchange="toggleDark()"> Dark mode</label><p class="muted">Signed in as ' + esc(profile.name) + ' (' + esc(profile.email) + ') · role ' + esc(profile.role) + '. Permissions are managed by an administrator in Users &amp; Permissions.</p></section>';
+    /* Task G: desktop notifications, permission status, test, ON/OFF.
+       No Microsoft Teams integration; no email. The toggles are
+       display preferences in localStorage (same pattern as dark mode).
+       Disable cannot revoke a granted browser permission — it only
+       turns off the app-level toggle; full revoke is in the browser's
+       site settings. */
+    h += '<section><h2>Notifications</h2><p class="muted">' + esc(notifStatusText()) + '</p>' +
+      '<div class="toolbar">' + btn(desktopBtnLabel(), "toggleDesktop()", 'primary') + ' ' + btn('Test notification', "testNotification()") + '</div>' +
+      '<label class="check"><input type="checkbox" ' + (notifEnabled() ? 'checked' : '') + ' onchange="setNotifEnabled(this.checked)"> Notifications (desktop + sound)</label>' +
+      '<label class="check"><input type="checkbox" ' + (soundEnabled() ? 'checked' : '') + ' onchange="setSoundEnabled(this.checked)"> Sound alerts</label>' +
+      '<p class="muted">Desktop notifications need browser permission and may be blocked inside the Apps Script iframe — the in-app Notification centre and sound alerts still work then. New alerts also appear in the centre (bell count) and play a sound when enabled.</p></section>';
     if (can('user.manage')) {
       h += '<section><h2>Users &amp; Permissions</h2><p class="muted">Loading users from the server…</p><div id="usersBox"></div></section>';
       call('listUsers', [], users => {
@@ -263,5 +422,11 @@ function setActive(email, active) {
    Notifications are refreshed too, so the centre never shows stale
    'No alerts yet' after an approval or a new task. */
 refreshTimer = setInterval(() => { if (!$('modal').open && !$('confirmDialog').open && profile) { loadStats(); loadTasks(); loadNotifications(); } }, 60000);
+/* Task G: notifications are polled every 30 s on their own so a new
+   desktop alert / sound fires promptly; the 60 s refresh above reloads
+   stats and tasks. (Before this, only the 60 s refresh loaded
+   notifications — the step-1 finding's "30 s polling" was the 60 s
+   timer, not a separate poll.) Skipped while a modal/dialog is open. */
+setInterval(() => { if (!$('modal').open && !$('confirmDialog').open && profile) { loadNotifications(); } }, 30000);
 loadAll();
 </script>
