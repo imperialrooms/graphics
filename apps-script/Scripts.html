@@ -43,6 +43,30 @@ function toast(msg, isError) {
   const t = $('toast'); t.textContent = msg; t.className = 'toast' + (isError ? ' error' : '');
   t.style.display = ''; setTimeout(() => { t.style.display = 'none'; }, 5000);
 }
+/* In-app confirmation (replaces native confirm(), 2 Dec 2026). Native
+   confirm() never appears in the Apps Script HTML Service iframe / cloud
+   browser, so clicking Delete/Urgent/Restore/Disable silently did nothing
+   and the server function was never called. askConfirm() shows the
+   #confirmDialog with the message and stores the action; confirmYes()
+   runs it, confirmNo() (or Escape) drops it. The pending action is
+   captured at click time — id/version are bound into the closure, never
+   read back from a re-rendered row. */
+let confirmAction = null;
+function askConfirm(message, onYes) {
+  $('confirmText').textContent = message;
+  confirmAction = onYes;
+  $('confirmDialog').showModal();
+}
+function confirmYes() {
+  const fn = confirmAction; confirmAction = null;
+  $('confirmDialog').close();
+  if (fn) fn();
+}
+function confirmNo() { confirmAction = null; $('confirmDialog').close(); }
+/* Escape dismisses the dialog: drop the pending action so a later
+   Confirm can never run a stale one. (askConfirm() always overwrites
+   confirmAction first, so this is belt-and-braces.) */
+$('confirmDialog').addEventListener('cancel', () => { confirmAction = null; });
 function toggleDark() {
   document.body.classList.toggle('dark');
   try { localStorage.setItem('graphics-dark', document.body.classList.contains('dark') ? '1' : '0'); } catch (e) {}
@@ -128,14 +152,14 @@ function doStart(id, v) { call('startTask', [id, v], () => { toast('Task started
 function doComplete(id, v) { call('completeTask', [id, v], r => { toast('Task completed.' + (r.nextTaskId ? ' Next task: ' + r.nextTaskId : '')); loadTasks(); loadStats(); loadNotifications(); }); }
 function doPause(id, v) { call('pauseTask', [id, v], () => { toast('Task paused.'); loadTasks(); }); }
 function doResume(id, v) { call('resumeTask', [id, v], () => { toast('Task resumed — Ready to Start.'); loadTasks(); }); }
-function doUrgent(id, v) { if (confirm('Mark this task urgent? The designer\'s current task will be paused.')) call('markUrgent', [id, v], () => { toast('Urgent task promoted.'); loadTasks(); }); }
+function doUrgent(id, v) { askConfirm('Mark this task urgent? The designer\'s current task will be paused.', () => call('markUrgent', [id, v], () => { toast('Urgent task promoted.'); loadTasks(); })); }
 /* Soft delete (Task H): the record is NOT removed — its Status becomes
    'Deleted' and a full snapshot goes to the Recycle Bin, where an admin
    can restore it. Confirm first, then reload. */
-function doDeleteTask(id, v) { if (confirm('Delete this task? It will move to the Recycle Bin and can be restored by an administrator.')) call('deleteTask', [id, v], () => { toast('Task deleted — moved to the Recycle Bin.'); loadTasks(); loadStats(); loadNotifications(); }); }
-function doDeleteSlot(id, v) { if (confirm('Delete this slot? It will move to the Recycle Bin and can be restored by an administrator.')) call('deleteSlot', [id, v], () => { toast('Slot deleted — moved to the Recycle Bin.'); loadSlots(); loadTasks(); loadStats(); loadNotifications(); }); }
+function doDeleteTask(id, v) { askConfirm('Delete this task? It will move to the Recycle Bin and can be restored by an administrator.', () => call('deleteTask', [id, v], () => { toast('Task deleted — moved to the Recycle Bin.'); loadTasks(); loadStats(); loadNotifications(); })); }
+function doDeleteSlot(id, v) { askConfirm('Delete this slot? It will move to the Recycle Bin and can be restored by an administrator.', () => call('deleteSlot', [id, v], () => { toast('Slot deleted — moved to the Recycle Bin.'); loadSlots(); loadTasks(); loadStats(); loadNotifications(); })); }
 function loadRecycleBin() { call('getRecycleBin', [binPage, 25], res => { bin = res.rows || []; binTotal = res.total || 0; binLoaded = true; render(); }); }
-function doRestore(recordId) { if (confirm('Restore this record to its original list with its original values?')) call('restoreRecord', [recordId], r => { toast('Restored: ' + (r.id || recordId) + '.'); loadRecycleBin(); loadTasks(); loadSlots(); loadStats(); }); }
+function doRestore(recordId) { askConfirm('Restore this record to its original list with its original values?', () => call('restoreRecord', [recordId], r => { toast('Restored: ' + (r.id || recordId) + '.'); loadRecycleBin(); loadTasks(); loadSlots(); loadStats(); })); }
 function doAssign(id, designerEmail, v) { call('assignDesigner', [id, designerEmail, v], () => { toast(designerEmail ? 'Designer assigned.' : 'Designer unassigned.'); loadTasks(); loadStats(); }); }
 function doPriority(id, priority, v) { call('updatePriority', [id, priority, v], () => { toast('Priority updated to ' + priority + '.'); loadTasks(); }); }
 function loadQueue() { call('getDesignerQueue', [profile.email], q => { queue = q || []; queueLoaded = true; render(); }); }
@@ -231,12 +255,13 @@ function render() {
 }
 function markRead() { call('markNotificationsRead', [], () => { loadNotifications(); toast('All notifications marked read.'); }); }
 function setActive(email, active) {
-  if (!active && !confirm('Disable this account? The user will be rejected on their next request.')) return;
-  call('setUserActive', [email, active], () => { toast(active ? 'Account enabled.' : 'Account disabled.'); render(); });
+  if (!active) return askConfirm('Disable this account? The user will be rejected on their next request.', () => call('setUserActive', [email, false], () => { toast('Account disabled.'); render(); }));
+  call('setUserActive', [email, true], () => { toast('Account enabled.'); render(); });
 }
-/* Automatic background refresh every 60 seconds; skipped while a modal is open.
+/* Automatic background refresh every 60 seconds; skipped while a modal
+   or the confirmation dialog is open.
    Notifications are refreshed too, so the centre never shows stale
    'No alerts yet' after an approval or a new task. */
-refreshTimer = setInterval(() => { if (!$('modal').open && profile) { loadStats(); loadTasks(); loadNotifications(); } }, 60000);
+refreshTimer = setInterval(() => { if (!$('modal').open && !$('confirmDialog').open && profile) { loadStats(); loadTasks(); loadNotifications(); } }, 60000);
 loadAll();
 </script>

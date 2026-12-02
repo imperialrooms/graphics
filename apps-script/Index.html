@@ -36,6 +36,14 @@
     <div class="wide toolbar"><button type="submit" class="primary">Save</button><button type="button" onclick="document.getElementById('modal').close()">Cancel</button></div>
   </form>
 </dialog>
+<!-- In-app confirmation dialog (Task H fix, 2 Dec 2026): native confirm()
+     never appears in the Apps Script HTML Service iframe / cloud browser,
+     so every destructive or consequential action asks here instead.
+     Same look as the form modal above; Confirm runs the pending action. -->
+<dialog id="confirmDialog"><h2>Confirm</h2>
+  <p id="confirmText"></p>
+  <div class="toolbar"><button type="button" class="primary" onclick="confirmYes()">Confirm</button><button type="button" onclick="confirmNo()">Cancel</button></div>
+</dialog>
 <div id="toast" class="toast" style="display:none" role="status"></div>
 <?!= include('Scripts'); ?>
 </body></html>

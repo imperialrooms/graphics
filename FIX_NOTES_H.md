@@ -199,3 +199,83 @@ in 2 s. Inspection of Settings.gs listDesigners():
 - The stuck Version 7 test records (S-034, T-1360, T-1361) can then
   be deleted through the app and restored if needed — do NOT delete
   them by hand in the Sheet.
+
+## 8. Native confirm() replaced with an in-app dialog — 2 Dec 2026 (local only, NOT pushed, NOT deployed)
+
+### Why (live failure, Version 8)
+The live delete/restore test failed in the cloud browser, not on the
+server: clicking Delete calls `doDeleteTask()`, which used native
+`confirm("Delete this task? It will move to the Recycle Bin…")`, but
+NO confirmation dialog ever appeared (6+ attempts, reload, pixel
+click, Enter) — no toast, no error, and the Executions log shows
+`deleteTask` was never called. The same applied to every other native
+`confirm()` in the app. It is unknown whether the cloud browser
+auto-dismisses native dialogs or the Apps Script HTML Service iframe
+sandbox blocks `confirm()`; either way native `confirm()` is
+unreliable here and is now gone from the client.
+
+### What was replaced (Scripts.html only; no .gs file touched)
+A second `<dialog id="confirmDialog">` was added in Index.html, next
+to the existing form modal (`#modal`), using the same generic `dialog`
+styling and the same button classes (`.primary` Confirm, plain Cancel).
+New helpers in Scripts.html (lines ~54–69):
+- `askConfirm(message, onYes)` — sets `#confirmText`, stores the
+  action in `confirmAction`, calls `showModal()`.
+- `confirmYes()` — clears the stored action, closes the dialog, runs it.
+- `confirmNo()` — clears the action, closes the dialog, does nothing.
+- A `cancel` listener clears `confirmAction` when the dialog is
+  dismissed with Escape, so a later Confirm can never run a stale
+  action (askConfirm() overwrites it first in any case).
+- The 60-second auto-refresh now also skips while `#confirmDialog` is
+  open, so a re-render cannot happen under an open confirmation.
+- The pending action is captured in a closure at click time (id /
+  version bound in), never read back from a re-rendered row.
+- The create-form modal (`#modal`, `openForm`, form submit) is
+  untouched.
+
+Every former `confirm()` site now routes through the dialog, with the
+same message text, same server function and arguments, same toast on
+success, same failed-save warning (via `call()`), and same reloads:
+- `doUrgent(id, v)` → askConfirm('Mark this task urgent? The
+  designer's current task will be paused.', …) → `markUrgent`
+- `doDeleteTask(id, v)` → askConfirm('Delete this task? It will move
+  to the Recycle Bin and can be restored by an administrator.', …)
+  → `deleteTask`, then loadTasks / loadStats / loadNotifications
+- `doDeleteSlot(id, v)` → askConfirm('Delete this slot? It will move
+  to the Recycle Bin and can be restored by an administrator.', …)
+  → `deleteSlot`, then loadSlots / loadTasks / loadStats /
+  loadNotifications
+- `doRestore(recordId)` → askConfirm('Restore this record to its
+  original list with its original values?', …) → `restoreRecord`,
+  then loadRecycleBin / loadTasks / loadSlots / loadStats
+- `setActive(email, false)` → askConfirm('Disable this account? The
+  user will be rejected on their next request.', …) →
+  `setUserActive(email, false)`; enabling an account (`active=true`)
+  never asked for confirmation and still does not.
+
+### Verification (local only)
+- `node --check` on the extracted Scripts.html script block — passes.
+- Grep: no `confirm()` / `alert()` / `prompt()` CALLS remain in
+  Scripts.html or Index.html (the word "confirm" survives only in
+  comments and in the new `askConfirm`/`confirmYes`/`confirmNo`/
+  `confirmDialog` identifiers).
+- The dialog markup sits in the DOM before the Scripts include, so
+  the top-level `cancel` listener binds after the element exists;
+  `confirmYes`/`confirmNo` are top-level function declarations, so
+  the inline `onclick` handlers in Index.html can reach them.
+
+### Still needs a live test (Version 9 deploy from the branch tip)
+- Deploy Scripts.html + Index.html (only these two files changed in
+  this fix) and verify the editor line counts before redeploying.
+- Delete a clearly labelled temporary task via the app: the in-app
+  dialog must appear, Cancel must do nothing, Confirm must call
+  `deleteTask` (visible in Executions), move the record to the
+  Recycle Bin, and show the toast. Then restore it from the Recycle
+  Bin the same way.
+- Repeat for a slot (Delete) and for Urgent and for Disable user
+  (the latter needs a second account to test safely — do not disable
+  the only Super Admin).
+- After the dialog test passes, the stuck test records can be
+  soft-deleted through the app: S-034, T-1360, T-1361 (Version 7)
+  plus T-1362, S-1361, T-1363 (Version 8 test) — All Tasks was 1348
+  at last count vs the 1344 baseline.
