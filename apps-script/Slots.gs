@@ -206,7 +206,12 @@ function getSlotCalendar(month) {
       var slotId = '', slotVersion = 1;
       if (value) {
         appSlots.forEach(function (s) {
-          if (String(s.Date || '') === dateIso && String(s.Title || '') === String(value) &&
+          // Date match uses the same normaliser as findSlotGridCell_:
+          // a stored Date may be ISO ('2026-12-03') or Sheet-style
+          // ('3 Dec') — strict string equality silently dropped the
+          // delete button (and the restore match) for the latter.
+          var dp = slotGridDateParts_(s.Date);
+          if (dp && dp.day === dayNum && dp.abbr === abbr && String(s.Title || '') === String(value) &&
               String(s.Category || '') === def.category && String(s.Status || '') !== 'Deleted') {
             slotId = s.SlotID || slotId;
             slotVersion = Number(s.Version || 1);
@@ -353,19 +358,32 @@ function bookSlotCell(input) {
   });
 }
 
+/** Parse a stored App_Slots Date into {day, abbr} for grid matching.
+ * Accepts ISO '2026-12-03' (what bookSlotCell stores) AND Sheet-style
+ * '3 Dec' (what the Task C migration rows store) — the grid itself
+ * carries no year, so the year is deliberately not part of the key.
+ * Returns null when unparseable. Trims stray whitespace, which the
+ * old strict ISO regex silently rejected (a silent restore no-op). */
+function slotGridDateParts_(stored) {
+  var s = String(stored || '').trim();
+  var m = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (m) return { day: Number(m[3]), abbr: monthAbbr_(Number(m[2])) };
+  var d = s.match(/^(\d{1,2})\s+([A-Za-z]{3})$/);
+  if (d) return { day: Number(d[1]), abbr: d[2].charAt(0).toUpperCase() + d[2].slice(1).toLowerCase() };
+  return null;
+}
+
 /** Find a grid cell by (date, category, site): {row, col} or null. */
 function findSlotGridCell_(book, dateIso, category, site) {
-  var m = String(dateIso || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if (!m) return null;
+  var parts = slotGridDateParts_(dateIso);
+  if (!parts) return null;
   var grid = readSlotGrid_(book);
-  var abbr = monthAbbr_(Number(m[2]));
   var block = null;
-  grid.blocks.forEach(function (b) { if (b.monthAbbr === abbr) block = b; });
+  grid.blocks.forEach(function (b) { if (b.monthAbbr === parts.abbr) block = b; });
   if (!block) return null;
-  var dayNum = Number(m[3]);
   var dayRow = null;
   block.rows.forEach(function (r) {
-    if (parseInt(r.dateText.split(' ')[0], 10) === dayNum) dayRow = r;
+    if (parseInt(r.dateText.split(' ')[0], 10) === parts.day) dayRow = r;
   });
   if (!dayRow) return null;
   var cols = slotGridColumns_();
@@ -373,8 +391,9 @@ function findSlotGridCell_(book, dateIso, category, site) {
   // canonical code ('MLB', 'YSB, OXF') while the grid label reads
   // 'MB' / 'YB, OXF' — both keys are 'MLB' / 'YSB,OXF'.
   var wantKey = canonicalSiteKey_(site);
+  var wantCat = String(category || '').trim();
   for (var i = 0; i < cols.length; i++) {
-    if (cols[i].category === category && canonicalSiteKey_(cols[i].site) === wantKey) {
+    if (cols[i].category === wantCat && canonicalSiteKey_(cols[i].site) === wantKey) {
       return { row: dayRow.row, col: cols[i].col };
     }
   }

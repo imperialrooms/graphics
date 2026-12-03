@@ -148,18 +148,23 @@ function restoreRecord(recordId) {
     try { snap = JSON.parse(bin.OriginalData || 'null'); } catch (e) { snap = null; }
     if (!snap) throw new Error('Stored snapshot is unreadable; cannot restore.');
     var type = bin.Type;
+    var gridNote = '';
     if (type === 'Task') {
       if (!hasWebsiteAccess_(user, snap.website, 'trash.restore')) throw new Error('Access denied.');
       restoreTaskRow_(book, snap);
     } else if (type === 'Slot') {
       if (!hasWebsiteAccess_(user, snap.Website, 'trash.restore')) throw new Error('Access denied.');
-      restoreSlotRow_(book, snap);
+      // Record whether the grid cell was actually re-filled: a silent
+      // no-op here was the Version 13 restore mystery (FIX_NOTES_WF2.md
+      // §19) — the audit must say so instead of assuming it worked.
+      var refilled = restoreSlotRow_(book, snap);
+      gridNote = refilled ? '; grid cell re-filled' : '; grid cell NOT re-filled (occupied or not found)';
     } else {
       throw new Error('Unknown Recycle Bin type: ' + type);
     }
     // The bin entry is removed; its audit copy lives on in Activity_Log.
     binSheet.deleteRow(bin._row);
-    logAudit_(type + ' restored', recordId, 'restored from Recycle_Bin; previous status=' + (snap.status || snap.Status || ''));
+    logAudit_(type + ' restored', recordId, 'restored from Recycle_Bin; previous status=' + (snap.status || snap.Status || '') + gridNote);
     logActivity_(type + ' restored', recordId, user.email);
     notifyUser_(snap.owner || snap.Owner, 'Restored: ' + (snap.title || snap.Title), recordId);
     return { ok: true, type: type, id: recordId };
@@ -243,7 +248,9 @@ function restoreTaskRow_(book, snap) {
 
 /** Write a slot snapshot back into App_Slots (in place if the row still exists).
  * Workflow v2: a booked grid cell is re-filled with the slot title when
- * the cell is empty; a cell that now holds something else is left alone. */
+ * the cell is empty; a cell that now holds something else is left alone.
+ * Returns whether the grid cell was re-filled, so the caller
+ * (restoreRecord) can audit it instead of assuming it worked. */
 function restoreSlotRow_(book, snap) {
   var sheet = getSheetOrThrow_(book, 'App_Slots');
   var rows = readTab_(book, 'App_Slots');
@@ -260,14 +267,13 @@ function restoreSlotRow_(book, snap) {
     updates['Status'] = snap.Status; // original status, not 'Deleted'
     applyUpdates_(sheet, existing._row, updates, cols);
     bumpVersion_(sheet, existing._row, existing.Version);
-    restoreSlotGridCell_(book, snap);
-    return;
+    return restoreSlotGridCell_(book, snap);
   }
   appendRow_(book, 'App_Slots', cols.map(function (col) {
     var v = snap[col];
     return v === undefined ? '' : v;
   }));
-  restoreSlotGridCell_(book, snap);
+  return restoreSlotGridCell_(book, snap);
 }
 
 /** Map an App_Tasks Sheet heading to its normaliseTask_() snapshot key. */

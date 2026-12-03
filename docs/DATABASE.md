@@ -188,6 +188,12 @@ is stored as the literal value 'Inspire' — do not invent a code).
 - **Slot delete (Super Admin/Admin):** clears the grid cell AND
   soft-deletes the App_Slots row. Restore re-fills the cell when it
   is empty and never overwrites a cell that now holds something else.
+  The client re-fetches the calendar after a delete AND after a
+  restore (doDeleteSlot / doRestore both invalidate the cached grid
+  — the Version 13 restore looked broken only because doRestore did
+  not, FIX_NOTES_WF2.md §19). Grid lookup matches a stored Date as
+  ISO ('2026-12-03') or Sheet-style ('3 Dec'); the restore result is
+  written into the audit detail so a silent no-op is visible.
 - The calendar is the shared planning board: every authorised user
   sees the whole grid (as in the shared Sheet). Website filtering
   applies to App_Slots lists, not to the grid itself.

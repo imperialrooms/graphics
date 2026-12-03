@@ -1016,3 +1016,145 @@ e. **N5 — refused assign sends nothing:** assign a Queued task to a
    refused with the error toast and NO started notification is sent.
 Then soft-delete the test task(s) via the app and verify the
 Dashboard is back to the 1,344 baseline.
+
+## 19. Slot-restore grid mirror — root cause was the client cache, not the code mapping (2 Dec 2026, Version 13 live test)
+
+### The failure (live test, Version 13, 2 Dec 2026)
+A booked slot S-1368 (3 Dec 2026, Blog Posts, Website 'YSB' canonical,
+grid column label 'YB') was soft-deleted via the app: the grid cell
+cleared correctly. It was then restored from the Recycle Bin: the
+App_Slots row came back (Status 'Booked', visible in Approvals), but a
+fresh calendar load still showed the 3 Dec row completely empty and the
+bookable count unchanged — the grid cell was NOT re-filled with the
+title. The slot was deleted again afterwards as cleanup (App_Slots
+S-1368 now Status 'Deleted', Version 4).
+
+### The prime suspect was WRONG — refuted by code + live data
+The first hypothesis was that the stored canonical Website 'YSB' did
+not map back to the grid label 'YB' in `restoreSlotGridCell_` /
+`findSlotGridCell_` (GRID_ALIAS_ maps YB→YSB one way). That is
+refuted:
+- `findSlotGridCell_` (Slots.gs) compares by `canonicalSiteKey_()`,
+  which canonicalises BOTH sides: `canonicalSiteKey_('YSB')` and
+  `canonicalSiteKey_('YB')` are both `'YSB'`; `'MB'` and `'MLB'`
+  are both `'MLB'`. There is no one-way mapping in the lookup.
+- The live Recycle_Bin snapshot for S-1368 (read 2 Dec 2026) is
+  exactly clean: `{"SlotID":"S-1368","Title":"TEST REMINDER — Muse",
+  "Website":"YSB","Category":"Blog Posts","Date":"2026-12-03",...,
+  "Status":"Booked"}` — ISO date, exact category, canonical website.
+- A Node harness running the REAL `findSlotGridCell_` /
+  `restoreSlotGridCell_` / `clearSlotGridCell_` code against a mock
+  of the live Dec grid proves it: `findSlotGridCell_(book,
+  '2026-12-03', 'Blog Posts', 'YSB')` returns `{row: 5, col: 6}`
+  (the 3 Dec Blog Posts YB cell) and `restoreSlotGridCell_` writes
+  the title into it (`true`). Delete-clear and restore both work
+  with the exact live snapshot values.
+
+### The actual root cause: the client never re-fetched the calendar after a restore
+`Scripts.html` caches the calendar in `calendar` / `calendarLoaded`,
+and the Slots page only re-fetches when `calendarLoaded` is false
+(`render()`: `if (!calendarLoaded && !calendarLoading) loadCalendar();`).
+Every grid-mutating action invalidates that cache — booking
+(`doBook`), month creation, and slot delete (`doDeleteSlot`, fixed in
+the Version 12 stale-grid fix: `if (calendarLoaded) {
+calendarLoaded = false; loadCalendar(); }`) — EXCEPT restore:
+`doRestore` (Scripts.html) called only `loadRecycleBin();
+loadTasks(); loadSlots(); loadStats();` and never touched the
+calendar. So after restoring a slot from the Recycle Bin page and
+navigating back to Slots, the page re-rendered the STALE cached
+calendar: the cell looked empty even though the server had re-filled
+it. (The Version 12 finding was the same class of bug on delete; the
+Version 13 fix only patched delete, not restore.)
+Residual honesty note: the live Sheet evidence for the restore run
+itself was destroyed by the cleanup delete that followed it, so the
+server-side re-fill in that exact run cannot be re-proved from the
+Sheet — but the harness proof above (same code, same live inputs)
+plus the confirmed client cache bug fully explain the observation,
+and both are fixed below.
+
+### The fix (Version 14)
+- **Client (Scripts.html `doRestore`):** same pattern as
+  `doDeleteSlot` — `if (calendarLoaded) { calendarLoaded = false;
+  loadCalendar(); }` in the restore success callback, so the grid
+  re-fetches in-session after any restore. `doRestore` also serves
+  task restores; reloading the calendar then is harmless (one extra
+  fetch only when the grid was open).
+- **Server hardening (Slots.gs `findSlotGridCell_`):** the lookup
+  WAS brittle in ways the harness exposed, even though none of them
+  was the S-1368 cause: the old date regex `^(\d{4})-(\d{2})-(\d{2})$`
+  silently rejected any non-ISO date (e.g. the Task C migration rows
+  store `'3 Dec'`) and any leading/trailing whitespace, and the
+  category comparison did no trimming. New shared helper
+  `slotGridDateParts_()` parses ISO `'2026-12-03'` AND Sheet-style
+  `'3 Dec'` (trimmed; the grid carries no year, so the year is
+  deliberately not part of the key) and `findSlotGridCell_` now
+  trims the category before comparing. `getSlotCalendar`'s
+  booked-cell match uses the same normaliser instead of strict
+  `s.Date === dateIso` (same silent-drop sibling: a non-ISO stored
+  Date lost the grid delete button). The never-overwrite guard is
+  unchanged: a cell holding something else is left alone.
+- **Auditability (RecycleBin.gs):** `restoreSlotRow_` now RETURNS
+  whether the grid cell was re-filled, and `restoreRecord` writes
+  it into the audit detail (`'; grid cell re-filled'` /
+  `'; grid cell NOT re-filled (occupied or not found)'`). The old
+  silent `return false` is why this failure was a mystery; the
+  delete path already logged its equivalent (`cellCleared`). Both
+  `restoreSlotRow_` call sites (existing row / re-append) return the
+  result.
+
+### Why delete worked and restore did not
+- Server delete-clear and server restore-re-fill use the SAME
+  `findSlotGridCell_` lookup with the same (Date, Category, Website)
+  triple — both work (harness-proved). Delete LOOKED correct because
+  `doDeleteSlot` already invalidated the client cache, so the grid
+  re-fetched and showed the cleared cell. Restore LOOKED broken
+  because `doRestore` did not invalidate the cache, so the grid kept
+  showing the pre-restore (empty) cell. Same server, different
+  client cache handling — that asymmetry was the whole bug.
+
+### Files changed (follow-up)
+
+| File | Lines | Change |
+|---|---|---|
+| apps-script/Scripts.html | 630 → 630 | `doRestore` reloads the calendar when loaded (same pattern as `doDeleteSlot`) |
+| apps-script/Slots.gs | 498 → 517 | `slotGridDateParts_()`; `findSlotGridCell_` uses it + trims category; `getSlotCalendar` booked-cell match uses it |
+| apps-script/RecycleBin.gs | 306 → 312 | `restoreSlotRow_` returns grid re-fill result; `restoreRecord` audits it |
+| docs/DATABASE.md | 271 → 277 | Slot restore bullet: client cache invalidation + date-format note |
+| tests/manual-test-checklist.md | 99 → 99 | S5 extended: restore must show the title WITHOUT a full page reload |
+| FIX_NOTES_WF2.md | 1018 → 1160 | This §19 |
+
+### Verification (local, 2 Dec 2026)
+
+- `node --check` passes on every changed .gs file and on the
+  extracted Scripts.html script block (45,714 bytes).
+- Node harness (real code, mock of the live Dec grid): S-1368
+  lookup `{row: 5, col: 6}`, restore writes the title, clear works,
+  restore-after-clear works; padded ISO dates and padded category
+  now resolve (previously null); `'3 Dec'` dates now resolve;
+  `'12/3/2026'` / `'3 Dec 2026'` (with year) still return null by
+  design (no such format exists in the Sheet); lowercase category
+  still returns null (category names are controlled vocabulary).
+- Greps clean: no hardcoded Sheet/deployment/script IDs or emails;
+  no '12345'; no native `confirm()` / `alert()` / `prompt()` calls;
+  no `getDocumentLock()` calls.
+
+### Live-test checklist (Version 14 — needs deploy)
+
+a. **S5 (extended) — restore shows WITHOUT a full reload:** book a
+   test cell, delete the slot via the app, restore it from the
+   Recycle Bin, then open the Slots page (navigate, do NOT reload
+   the whole page): the title is back in the same cell and the
+   bookable count is back down by one. Then do a full page reload
+   and confirm the title is still there (proves the server re-fill,
+   not just the client cache).
+b. **Audit check:** read the Activity_Log row for the restore — it
+   must say `'; grid cell re-filled'`.
+c. **Guard check:** book a cell, delete it, book the SAME cell again
+   with a different title, then restore the first slot from the
+   Recycle Bin: the cell keeps the second title (never overwritten)
+   and the audit says `'; grid cell NOT re-filled (occupied or not
+   found)'`.
+Then soft-delete the test slot(s) via the app and verify the
+Dashboard is back to the 1,344 baseline. Old-style
+`createSlot`/`approveSlot` behaviour is unchanged (open user
+decision, §17).
