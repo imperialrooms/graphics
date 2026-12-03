@@ -169,7 +169,7 @@ Apps Script HTML app (Version 14) — EXISTING deployment, unchanged
   attacker must not be able to fill the log). Failures are visible
   in the Apps Script Executions log.
 
-### 4.5 Whitelist — exactly the 37 actions the client calls
+### 4.5 Whitelist — exactly the 40 actions the client calls
 
 `Api.gs` dispatches only these actions (the exact set `Scripts.html`
 calls via `call('…')`, verified by grep 3 Dec 2026). Anything else
@@ -182,7 +182,8 @@ getAuthenticatedUserProfile, getDashboardStats, getTasks, getSlots,
 listDesigners, listMembers, listSalePersons, getSlotCalendar,
 getDesignerQueue, getNotifications, markNotificationsRead,
 getRecycleBin, getReports, getReminderTime, setReminderTime,
-listUsers, setUserActive, getAuditLog, listBackups, exportBackupData,
+listUsers, setUserActive, addUser, editUser, removeUser, getAuditLog,
+listBackups, exportBackupData,
 createBackup, createTask, updatePriority, startTask, resumeTask,
 restoreRecord, reorderQueue, pauseTask, markUrgent, deleteTask,
 deleteSlot, createSlotMonth, createSlot, bookSlotCell,
@@ -190,11 +191,11 @@ assignDesigner, approveSlot, completeTask
 ```
 
 - Deliberately NOT whitelisted: `runTomorrowSlotReminder` (trigger
-  only, gated on `notification.remind`), `addUser` / `editUser` /
-  `removeUser` / `getHistoricalTasks` / `getPermissions` (defined
-  server-side but never called by the client UI — the frontend's
-  Users section, like the Apps Script app's, only lists users and
-  enables/disables them).
+  only, gated on `notification.remind`), `getHistoricalTasks` /
+  `getPermissions` (defined server-side but never called by the
+  client UI). `addUser` / `editUser` / `removeUser` were added
+  3 Dec 2026 for the Settings user-management UI (§5.5); each is
+  gated server-side (`user.create` / `user.edit` / `user.remove`).
 
 ### 4.6 Tokeninfo quota protection (CacheService)
 
@@ -274,6 +275,15 @@ index.html     — repo-root redirect to frontend/ (takes effect only after the 
   re-issued by a fresh Google sign-in. The profile the UI shows
   (name, role, permissions) always comes from the server's
   `getAuthenticatedUserProfile`, never from the token's claims.
+- One-tap (3 Dec 2026): after `renderButton`, the client also calls
+  `google.accounts.id.prompt()`. A user with an active Google session
+  sees "Sign in as …" immediately and signs in with one tap — so a
+  team member opening the link in the browser where their Gmail is
+  already signed in does not have to hunt for the button. A dismissed
+  or unavailable prompt fails silently (no error, no toast); the Sign
+  in button stays as the fallback. `auto_select` stays `false`: the
+  prompt asks, it never signs anyone in without a tap. Token handling
+  is unchanged (memory only, never storage).
 - The app shell is hidden until the first `getAuthenticatedUserProfile`
   call succeeds. Sign-out is a button in the sidebar: it clears
   `idToken` and reloads the page (GIS `disableAutoSelect` is also
@@ -333,7 +343,42 @@ index.html     — repo-root redirect to frontend/ (takes effect only after the 
   display preferences only, never auth state, never data.
 - No `google.script.run` anywhere in `frontend/` — verified by grep.
   No native `confirm()` / `alert()` / `prompt()` — the in-app
-  `<dialog>` is reused.
+  `<dialog>` is reused. (`google.accounts.id.prompt()` is the GIS
+  one-tap call (§5.2), not the native prompt.)
+
+### 5.5 User management — Settings → Users & Permissions (3 Dec 2026)
+
+- The section is gated on `user.manage` (Super Admin + Admin, as
+  before). It now does the whole job: **Add user** (Gmail, name, role,
+  websites), **Edit** (role and websites — the Gmail itself is the
+  account key and is never changed), **Enable / Disable** (as before),
+  **Remove** (in-app confirm dialog; the Users row is deleted).
+- Roles are the five built-in roles from `Permissions.gs`
+  (`Super Admin`, `Admin`, `Manager`, `Task Owner`, `Designer`).
+  Custom roles defined in the Roles tab are not listed here
+  (`listRoles` is `permission.manage` gated and is not exposed to
+  the client UI).
+- Websites: `*` means all websites, or comma-separated canonical
+  codes (`IMP`, `OXF`, `YSB`, `MLB`, `RP`). The same value is stored
+  as both WebsitesView and WebsitesEdit (matching how `addUser`
+  writes the Users row). New accounts are created **Active**.
+- The Gmail is the account. Once added, that person opens the app
+  link and signs in with their own Google account (one-tap or the
+  Sign in button) — no password is set, sent or stored anywhere.
+- **Testing mode:** adding a Gmail to the Users tab is NOT enough on
+  this frontend while the OAuth app is in Testing mode — the Gmail
+  must ALSO be a test user on the GCP OAuth consent screen (§6, §7
+  step 1), or GIS sign-in fails before the app is even reached
+  (Google error, not an app error). The Apps Script HTML app has no
+  such requirement: it signs in through the Apps Script deployment,
+  not through the OAuth client.
+- Guards (server-side, never bypassed client-side): the last Super
+  Admin cannot be disabled, demoted or removed — the server refuses
+  (`Cannot remove the last Super Admin.`) and the client shows the
+  error as a toast. Adding a Gmail that already exists is refused
+  the same way. All changes are audit-logged.
+- The same form exists in the Apps Script app (`Scripts.html`),
+  same fields, same server functions — both frontends stay in sync.
 
 ## 6. Security analysis
 
@@ -350,7 +395,7 @@ index.html     — repo-root redirect to frontend/ (takes effect only after the 
   Apps Script app uses.
 
 **What they cannot do:**
-- Call any function not in the 37-action whitelist; call a
+- Call any function not in the 40-action whitelist; call a
   whitelisted function for a website they may not use; act as
   another user (the email comes from the verified token, never from
   the request body — any `email` field in the body is ignored);
@@ -442,7 +487,10 @@ not a code problem.
    desktop + beep fire once, do NOT re-fire on the next 30 s poll
    or after reload; reload with unread alerts — none fire on load.
 5. **Settings.** ReminderTime loads (17:30), saves a new time, and
-   the server value changes. Users list + Disable/Enable work.
+   the server value changes. Users: add a test user (Gmail, role
+   Designer, websites `*`) — the list shows them; edit their
+   role/websites; disable then enable; try removing the last Super
+   Admin (refused with an error); remove the test user again.
    Backups list + Export CSV downloads two files.
 6. **Slots + tasks.** Book a cell, create a task (designer-busy
    refusal is expected while Ahmad holds TK-1356), delete + restore

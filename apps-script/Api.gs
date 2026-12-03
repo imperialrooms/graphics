@@ -34,11 +34,13 @@
  * (this file) or from Session identity matched to a Users row
  * (Auth.gs). Never from client input.
  *
- * WHITELIST: only the 37 actions the client calls (verified by grep
+ * WHITELIST: only the 40 actions the client calls (verified by grep
  * 3 Dec 2026) are dispatched. Anything else returns 'Unknown action.'
- * runTomorrowSlotReminder stays trigger-only; addUser / editUser /
- * removeUser / getHistoricalTasks / getPermissions are not called by
- * the client UI and are deliberately NOT whitelisted.
+ * runTomorrowSlotReminder stays trigger-only; getHistoricalTasks /
+ * getPermissions are not called by the client UI and are deliberately
+ * NOT whitelisted. addUser / editUser / removeUser were added
+ * 3 Dec 2026 for the Settings user-management UI; each is gated
+ * server-side (user.create / user.edit / user.remove).
  *
  * QUOTA: tokeninfo is called once per doPost execution, except a
  * successful verification is cached for 10 minutes in CacheService,
@@ -80,6 +82,9 @@ var API_ACTIONS_ = {
   setReminderTime: setReminderTime,
   listUsers: listUsers,
   setUserActive: setUserActive,
+  addUser: addUser,
+  editUser: editUser,
+  removeUser: removeUser,
   getAuditLog: getAuditLog,
   listBackups: listBackups,
   exportBackupData: exportBackupData,

@@ -21,7 +21,7 @@ let profile = null, perms = [], page = 'Dashboard', query = '', statusFilter = '
   tasks = [], stats = null, slots = [], notifications = [], myTab = 'Assigned',
   month = 11, year = 2026, kind = 'slot', editing = null, refreshTimer = null, syncing = false,
   designers = [], members = [], salePersons = [], queue = [], queueLoaded = false, openTasks = [], openLoaded = false, openLoading = false,
-  bin = [], binPage = 1, binTotal = 0, binLoaded = false,
+  bin = [], binPage = 1, binTotal = 0, binLoaded = false, usersList = [],
   calendar = null, calendarLoaded = false, calendarLoading = false, bookCell = null;
 
 const can = p => perms.indexOf(p) !== -1;
@@ -367,6 +367,23 @@ function moveQueue(i, dir) {
 }
 function approve(id, yes, v) { call('approveSlot', [id, yes, v], r => { toast(yes ? 'Slot approved. Task ' + (r.taskId || '') + ' created.' : 'Slot rejected.'); loadSlots(); loadTasks(); loadStats(); loadNotifications(); }); }
 
+/* User management (3 Dec 2026): the five built-in roles from
+   Permissions.gs ROLE_PERMISSIONS (the Roles tab holds custom roles
+   only — they are not listed here; listRoles is permission.manage
+   gated and not exposed to the client UI). */
+const ROLES = ['Super Admin', 'Admin', 'Manager', 'Task Owner', 'Designer'];
+/* Websites field for the user form: '*' = all websites, or
+   comma-separated canonical codes (IMP, OXF, YSB, MLB, RP). Returns
+   the array addUser/editUser expect (websitesView/websitesEdit), or
+   null when nothing valid was entered. */
+const USER_WEBSITES = ['*', 'IMP', 'OXF', 'YSB', 'MLB', 'RP'];
+function parseWebsites(v) {
+  const parts = String(v || '').split(',').map(s => s.trim().toUpperCase()).filter(Boolean);
+  if (!parts.length) return null;
+  if (parts.some(p => USER_WEBSITES.indexOf(p) === -1)) return null;
+  return parts;
+}
+
 /* Workflow v2 forms — the fields are built per kind, because the task
    form is now the old Sheet's form: Assign By (the Daily Task
    SALE PERSON list, defaults to the last-chosen name), Department,
@@ -382,10 +399,27 @@ function openForm(k, id) {
   if (k === 'slot' && !can('slot.create')) return toast('You do not have permission to request a slot.', true);
   if (k === 'task' && !can('task.create')) return toast('You do not have permission to create a task.', true);
   if (k === 'month' && !can('slot.create')) return toast('Only the Super Admin creates months.', true);
+  if (k === 'user' && !can('user.manage')) return toast('Only an administrator manages users.', true);
   const f = $('form');
   const deptOptions = ['Imperial', 'Yorkshire', 'Oxford', 'Moonlight', 'Rugs Pile', 'Inspire'].map(d => '<option>' + d + '</option>').join('');
   const priOptions = ['P1', 'P2', 'P3', 'P4', 'P5'].map(p => '<option' + (p === 'P3' ? ' selected' : '') + '>' + p + '</option>').join('');
-  if (k === 'task') {
+  if (k === 'user') {
+    /* Add a team member/designer, or edit an existing one (editing =
+       their email — the Gmail itself is never changed, it is the
+       account key). The server creates new accounts Active; the last
+       Super Admin cannot be demoted (server refuses, error shown). */
+    const u = editing ? usersList.find(x => x.email === editing) : null;
+    const roleOptions = ROLES.map(r => '<option' + (u && u.role === r ? ' selected' : '') + '>' + r + '</option>').join('');
+    const sites = u ? (u.websitesView || []).join(', ') : '*';
+    f.innerHTML =
+      '<label>Gmail<input name="email" type="email" required maxlength="120" ' + (u ? 'value="' + esc(u.email) + '" disabled' : '') + '></label>' +
+      '<label>Name<input name="name" maxlength="120" value="' + esc(u ? (u.name || '') : '') + '"></label>' +
+      '<label>Role<select name="role">' + roleOptions + '</select></label>' +
+      '<label>Websites<input name="websites" maxlength="60" value="' + esc(sites) + '"></label>' +
+      '<p class="muted">Websites: * for all websites, or comma-separated codes (IMP, OXF, YSB, MLB, RP). New accounts are created Active. Once added, the person signs in with their own Google account — no password.</p>' +
+      '<div class="wide toolbar"><button type="submit" class="primary">' + (u ? 'Save changes' : 'Add user') + '</button><button type="button" onclick="document.getElementById(\'modal\').close()">Cancel</button></div>';
+    $('formTitle').textContent = u ? 'Edit user' : 'Add user';
+  } else if (k === 'task') {
     const last = lastAssignBy();
     const assignOptions = '<option value="">Select your name</option>' +
       salePersons.map(n => '<option' + (n === last ? ' selected' : '') + '>' + esc(n) + '</option>').join('');
@@ -429,6 +463,27 @@ function openForm(k, id) {
 $('form').onsubmit = e => {
   e.preventDefault();
   const d = Object.fromEntries(new FormData(e.target));
+  if (kind === 'user') {
+    /* Add (editing is null) or edit (editing is the Gmail key — the
+       disabled email input does not submit, so the key comes from
+       `editing`, never from the form). Errors (duplicate email, last
+       Super Admin, bad role) come back from the server and are shown
+       by the toast in call(); nothing is bypassed client-side. */
+    const email = editing || String(d.email || '').trim().toLowerCase();
+    const sites = parseWebsites(d.websites);
+    if (!email || email.indexOf('@') === -1) return toast('Enter a valid Gmail address.', true);
+    if (!sites) return toast('Enter websites: * for all, or comma-separated codes (IMP, OXF, YSB, MLB, RP).', true);
+    if (editing) {
+      call('editUser', [email, { name: d.name || '', role: d.role, websitesView: sites, websitesEdit: sites }], () => {
+        $('modal').close(); toast('User updated: ' + email + '.'); render();
+      });
+    } else {
+      call('addUser', [{ email: email, name: d.name || '', role: d.role, websitesView: sites, websitesEdit: sites }], () => {
+        $('modal').close(); toast('User added: ' + email + ' — they can now sign in with their Google account.'); render();
+      });
+    }
+    return;
+  }
   if (kind === 'month') {
     const cats = Array.from(e.target.querySelectorAll('input[name="categories"]:checked')).map(x => x.value);
     call('createSlotMonth', [{ year: Number(d.year), month: Number(d.month), categories: cats }], r => {
@@ -550,10 +605,22 @@ function render() {
       call('getReminderTime', [], t => { var el = $('reminderTime'); if (el) el.value = t || ''; });
     }
     if (can('user.manage')) {
-      h += '<section><h2>Users &amp; Permissions</h2><p class="muted">Loading users from the server…</p><div id="usersBox"></div></section>';
+      /* User management (3 Dec 2026): add team members and designers
+         by Gmail, edit role/websites, enable/disable, remove. The
+         Gmail is the account: once added here, that person signs in
+         with their own Google account — no password is set or stored
+         anywhere. New accounts are created Active (the server creates
+         them so); the last Super Admin cannot be disabled, demoted or
+         removed — the server refuses and the error is shown, never
+         bypassed. */
+      h += '<section><h2>Users &amp; Permissions</h2><p class="muted">Add team members and designers by Gmail. A Gmail added here can sign in with its own Google account — no password is set or stored anywhere.</p>' +
+        '<div class="toolbar">' + btn('+ Add user', "openForm('user')", 'primary') + '</div><div id="usersBox"><p class="muted">Loading users from the server…</p></div></section>';
       call('listUsers', [], users => {
-        $('usersBox').innerHTML = users.map(u => '<article><strong>' + esc(u.name || u.email) + '</strong><br><small>' + esc(u.email) + ' · ' + esc(u.role) + ' · ' + (u.active ? 'Active' : 'Disabled') + '</small> ' +
-          (u.active ? btn('Disable', "setActive('" + esc(u.email) + "',false)") : btn('Enable', "setActive('" + esc(u.email) + "',true)")) + '</article>').join('');
+        usersList = users || [];
+        $('usersBox').innerHTML = usersList.map(u => '<article><strong>' + esc(u.name || u.email) + '</strong><br><small>' + esc(u.email) + ' · ' + esc(u.role) + ' · ' + (u.active ? 'Active' : 'Disabled') + ((u.websitesView || []).length ? ' · ' + esc(u.websitesView.join(', ')) : '') + '</small> ' +
+          btn('Edit', "openForm('user','" + esc(u.email) + "')") + ' ' +
+          (u.active ? btn('Disable', "setActive('" + esc(u.email) + "',false)") : btn('Enable', "setActive('" + esc(u.email) + "',true)")) + ' ' +
+          btn('Remove', "doRemoveUser('" + esc(u.email) + "')") + '</article>').join('');
       });
     }
     if (can('audit.view')) {
@@ -614,6 +681,14 @@ function doExportData() {
 function setActive(email, active) {
   if (!active) return askConfirm('Disable this account? The user will be rejected on their next request.', () => call('setUserActive', [email, false], () => { toast('Account disabled.'); render(); }));
   call('setUserActive', [email, true], () => { toast('Account enabled.'); render(); });
+}
+/* Remove a user (3 Dec 2026): deletes the Users row, so the account
+   can no longer sign in. The server refuses to remove the last Super
+   Admin — the error is shown by the toast, never bypassed. Disable is
+   the reversible alternative; Remove is for accounts that should be
+   gone (re-adding one later is a fresh Add). */
+function doRemoveUser(email) {
+  askConfirm('Remove this account (' + email + ')? They will no longer be able to sign in. Use Disable instead to suspend an account reversibly.', () => call('removeUser', [email], () => { toast('User removed: ' + email + '.'); render(); }));
 }
 /* Automatic background refresh every 60 seconds; skipped while a modal
    or the confirmation dialog is open.

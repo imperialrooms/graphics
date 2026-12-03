@@ -344,3 +344,27 @@ returns `{ok: false, error: 'Access denied.'}`).
    refused with an error and the stored value is unchanged.
 8. Clean up: soft-delete the test task and test slot via the app,
    and verify the Dashboard is back to the 1,344 baseline.
+
+## 10. User management + one-tap sign-in (3 Dec 2026)
+
+- What changed in the branch: `Api.gs` whitelists `addUser` /
+  `editUser` / `removeUser` (40 actions, was 37); `Scripts.html` and
+  `frontend/app.js` add the Settings → Users & Permissions form
+  (add / edit / remove); `frontend/app.js` also calls
+  `google.accounts.id.prompt()` after GIS initialises (one-tap).
+  No new OAuth scope, no Sheet change, no `doGet` change. See
+  `FIX_NOTES_USERMGMT.md` for the full notes.
+- Deploy like any other version (§4), syncing `Api.gs` and
+  `Scripts.html` into the editor and creating the next version on
+  BOTH deployments (the HTML app and the JSON API). The frontend
+  itself needs no deployment step — pushing to `production-dev`
+  updates the Pages site.
+- For each Gmail added in the app: while the OAuth app is in Testing
+  mode, also add that Gmail as a test user on the GCP OAuth consent
+  screen (FRONTEND.md §7 step 1), or their GIS sign-in fails. The
+  Apps Script HTML app does not need this.
+- Live-test (after deploy): add a test user as Designer with
+  websites `*`, sign in as them from the frontend link (one-tap
+  shows "Sign in as …"), confirm the Dashboard loads with their
+  role, remove the test user, and confirm the last-Super-Admin
+  guard refuses. See FRONTEND.md §8 step 5.
