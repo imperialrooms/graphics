@@ -34,6 +34,12 @@ var AUTH_CACHE_ = null;
 
 /** Verified identity of the caller, or throws. Never trusts client input. */
 function getCallerEmail_() {
+  // Top-level frontend (Api.gs): the caller was already verified from a
+  // Google ID token and cached — return that identity, never Session's,
+  // so audit rows (logAudit_) are stamped with the real caller when the
+  // deployment runs as the owner. In the HTML path the cache holds the
+  // Session-verified identity, so the result is the same there.
+  if (AUTH_CACHE_ && AUTH_CACHE_.email) return String(AUTH_CACHE_.email).toLowerCase().trim();
   var email = Session.getActiveUser().getEmail();
   var effective = Session.getEffectiveUser().getEmail();
   if (!email || !effective || email.toLowerCase() !== effective.toLowerCase()) {
